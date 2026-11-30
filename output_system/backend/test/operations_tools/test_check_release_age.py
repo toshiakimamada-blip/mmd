@@ -31,11 +31,13 @@ tool = load_tool()
 NOW = datetime(2026, 11, 30, 0, 0, tzinfo=UTC)
 
 
-def uv_lock(*packages: tuple[str, str, str]) -> str:
-    """(名前, 版, upload-time) から、uv.lock の本文を作る。レジストリの部品として書く。"""
+def uv_lock(
+    *packages: tuple[str, str, str], source: str = 'registry = "https://pypi.org/simple"'
+) -> str:
+    """(名前, 版, upload-time) から、uv.lock の本文を作る。既定では、レジストリの部品として書く。"""
     blocks = [
         f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
-        f'source = {{ registry = "https://pypi.org/simple" }}\n'
+        f"source = {{ {source} }}\n"
         f'wheels = [\n    {{ url = "https://example.invalid/{name}.whl", hash = "sha256:00", '
         f'size = 1, upload-time = "{uploaded}" }},\n]\n'
         for name, version, uploaded in packages
@@ -46,10 +48,21 @@ def uv_lock(*packages: tuple[str, str, str]) -> str:
     return "version = 1\n\n" + "\n".join(blocks)
 
 
-def npm_lock(*packages: tuple[str, str]) -> str:
-    """(パス, 版) から、package-lock.json の本文を作る。"""
+def npm_lock(*packages: tuple[str, str], resolved: str | None = "registry") -> str:
+    """(パス, 版) から、package-lock.json の本文を作る。
+
+    resolved が "registry" なら、公式のレジストリの配布物の URL を付ける。None なら付けない。
+    それ以外の文字列は、そのまま resolved に書く。
+    """
     entries = {"": {"name": "root", "version": "0.1.0"}}
-    entries.update({path: {"version": version} for path, version in packages})
+    for path, version in packages:
+        name = path.rsplit("node_modules/", 1)[-1]
+        url = (
+            f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+            if resolved == "registry"
+            else resolved
+        )
+        entries[path] = {"version": version, **({"resolved": url} if url else {})}
     entries["node_modules/linked"] = {"resolved": "../x", "link": True}
     return json.dumps({"lockfileVersion": 3, "packages": entries})
 
@@ -84,7 +97,10 @@ class TestParse:
             ("node_modules/a/node_modules/@s/b", "2.0.0"),
         )
 
-        assert tool.npm_versions(lock) == {("a", "1.0.0"), ("@s/b", "2.0.0")}
+        versions = tool.npm_versions(lock)
+
+        assert set(versions) == {("a", "1.0.0"), ("@s/b", "2.0.0")}
+        assert versions[("a", "1.0.0")].startswith("https://registry.npmjs.org/a/")
 
 
 class TestNewEntries:
@@ -205,6 +221,157 @@ def fetch_published(published: str):
     return lambda url: {"time": {"2.0.0": published}}
 
 
+class TestNotFromTheRegistry:
+    """公式のレジストリの配布物ではない部品は、公開日が分からないものとして扱う。"""
+
+    def test_should_treat_a_uv_package_from_git_or_a_url_as_unknown(self):
+        """
+        【テスト対象】new_uv_entries（レジストリ以外の source）
+        【テスト内容】git・URL・ディレクトリから入る部品を含むロックファイルを渡す。プロジェクト自身
+                    （virtual）は、部品ではない
+        【期待結果】3 件とも、公開日時が None（不明）で、一覧に出る。プロジェクト自身は出ない
+        """
+        sources = {
+            "from-git": 'git = "https://example.invalid/x.git?rev=abc#abc"',
+            "from-url": 'url = "https://example.invalid/x.tar.gz"',
+            "from-path": 'directory = "../local"',
+        }
+        blocks = "\n".join(
+            f'[[package]]\nname = "{name}"\nversion = "1.0"\nsource = {{ {source} }}\n'
+            for name, source in sources.items()
+        )
+        lock = (
+            "version = 1\n\n"
+            + blocks
+            + '\n[[package]]\nname = "the-project"\nversion = "0.1.0"\nsource = { virtual = "." }\n'
+        )
+
+        entries = tool.new_uv_entries(None, lock)
+
+        assert {e.name: e.published for e in entries} == dict.fromkeys(sources)
+
+    @pytest.mark.parametrize("resolved", [None, "git+ssh://git@example.invalid/x.git#abc"])
+    def test_should_treat_an_npm_package_not_resolved_from_the_registry_as_unknown(self, resolved):
+        """
+        【テスト対象】new_npm_entries（resolved が公式のレジストリでない・無い）
+        【テスト内容】resolved が git の URL の部品と、resolved の無い部品。同じ名前の版が、
+                    公式のレジストリにあっても、レジストリへは問い合わせない
+        【期待結果】公開日時が None（不明）。レジストリへの問い合わせは、0 回
+        """
+
+        def fetch(url: str):
+            raise AssertionError(f"問い合わせてはいけません: {url}")
+
+        entries = tool.new_npm_entries(
+            None, npm_lock(("node_modules/x", "2.0.0"), resolved=resolved), fetch
+        )
+
+        assert [(e.name, e.published) for e in entries] == [("x", None)]
+
+    def test_should_fail_the_run_when_a_new_version_is_not_from_the_registry(self, repo):
+        """
+        【テスト対象】run（レジストリ以外から入る版）
+        【期待結果】終了コード 1。「不明」の印が付く（7 日以上たっているかを、確かめられないため）
+        """
+        (repo / "frontend" / "package-lock.json").write_text(
+            npm_lock(("node_modules/x", "2.0.0"), resolved="git+ssh://git@example.invalid/x.git"),
+            encoding="utf-8",
+        )
+
+        code, text, _ = tool.run(
+            repo, base="HEAD", days=7, now=NOW, fetch=fetch_published("2026-01-01T00:00:00Z")
+        )
+
+        assert code == 1
+        assert "[不明] npm x 2.0.0" in text
+
+
+class TestWarningForAnUnchangedWorkingTree:
+    """commit のあとに実行すると、HEAD と同じで、入った版が 0 件になる。"""
+
+    def test_should_warn_when_the_lock_files_are_the_same_as_the_base(self, repo):
+        """
+        【テスト対象】run（作業ツリーが base と同じ）
+        【期待結果】終了コード 0。ただし、警告に「--base を指定してください」が出る
+                    （commit 済みの更新を、確かめ損ねていないかを、気づけるように）
+        """
+        code, _, warning = tool.run(repo, base="HEAD", days=7, now=NOW)
+
+        assert code == 0
+        assert "--base" in warning
+
+    def test_should_not_warn_when_something_changed(self, repo):
+        """
+        【テスト対象】run（変更あり）
+        【期待結果】警告は出ない
+        """
+        (repo / "backend" / "uv.lock").write_text(
+            uv_lock(("a", "1.0", "2026-01-01T00:00:00Z"), ("b", "1.0", "2026-11-01T00:00:00Z")),
+            encoding="utf-8",
+        )
+
+        _, _, warning = tool.run(repo, base="HEAD", days=7, now=NOW)
+
+        assert warning == ""
+
+    def test_should_not_warn_when_the_base_is_an_older_commit_with_a_difference(self, repo):
+        """
+        【テスト対象】run（--base に、過去の commit を指す）
+        【テスト内容】ロックファイルを書き換えて commit し、base を 1 つ前にする
+        【期待結果】入った版が一覧に出て、警告は出ない
+        """
+        (repo / "backend" / "uv.lock").write_text(
+            uv_lock(("a", "1.0", "2026-01-01T00:00:00Z"), ("b", "1.0", "2026-11-01T00:00:00Z")),
+            encoding="utf-8",
+        )
+        for command in (
+            ["add", "."],
+            ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "n"],
+        ):
+            subprocess.run(["git", "-C", str(repo), *command], check=True, capture_output=True)
+
+        code, text, warning = tool.run(repo, base="HEAD~1", days=7, now=NOW)
+
+        assert code == 0 and "[ok] uv b 1.0" in text
+        assert warning == ""
+
+
+class TestBaseValidation:
+    """--base の値は、git のオプションとして読まれてはならない。"""
+
+    @pytest.mark.parametrize(
+        "base", ["--output=/tmp/x", "-p", "--no-such-option", "no-such-commit"]
+    )
+    def test_should_refuse_a_base_that_is_not_a_commit(self, repo, base):
+        """
+        【テスト対象】run（--base の検証）
+        【テスト内容】オプションに見える値（--output=…）と、存在しない commit を、base に渡す
+        【期待結果】終了コード 2。git show のオプションとして読まれない（書き込みの指定を渡せない）
+        """
+        value = base if base != "--output=/tmp/x" else f"--output={repo / 'sentinel'}"
+
+        code, text, _ = tool.run(repo, base=value, days=7, now=NOW)
+
+        assert code == 2, text
+        assert "commit ではありません" in text
+        assert list(repo.glob("sentinel*")) == []
+
+    def test_should_accept_a_branch_name_and_a_commit_id(self, repo):
+        """
+        【テスト対象】run（--base に、ブランチ名と commit の ID）
+        【期待結果】どちらも、解決されて、終了コード 0
+        """
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+        assert tool.run(repo, base=head, days=7, now=NOW)[0] == 0
+        assert tool.run(repo, base=head[:10], days=7, now=NOW)[0] == 0
+
+
 class TestRun:
     """base の commit と作業ツリーを比べる、全体の流れ。"""
 
@@ -222,7 +389,7 @@ class TestRun:
             npm_lock(("node_modules/x", "2.0.0")), encoding="utf-8"
         )
 
-        code, text = tool.run(
+        code, text, _ = tool.run(
             repo, base="HEAD", days=7, now=NOW, fetch=fetch_published("2026-11-10T00:00:00Z")
         )
 
@@ -240,7 +407,7 @@ class TestRun:
             npm_lock(("node_modules/x", "2.0.0")), encoding="utf-8"
         )
 
-        code, text = tool.run(
+        code, text, _ = tool.run(
             repo, base="HEAD", days=7, now=NOW, fetch=fetch_published("2026-11-27T00:00:00Z")
         )
 
@@ -257,7 +424,7 @@ class TestRun:
             npm_lock(("node_modules/x", "2.0.0")), encoding="utf-8"
         )
 
-        code, text = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=lambda url: {"time": {}})
+        code, text, _ = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=lambda url: {"time": {}})
 
         assert code == 1
         assert "[不明] npm x 2.0.0" in text
@@ -271,7 +438,7 @@ class TestRun:
         def fetch(url: str):
             raise AssertionError("問い合わせてはいけません")
 
-        code, text = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=fetch)
+        code, text, _ = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=fetch)
 
         assert code == 0
         assert "0 件" in text
@@ -288,7 +455,7 @@ class TestRun:
         def fetch(url: str):
             raise tool.CheckError("取得できません")
 
-        code, text = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=fetch)
+        code, text, _ = tool.run(repo, base="HEAD", days=7, now=NOW, fetch=fetch)
 
         assert code == 2
         assert "確かめられませんでした" in text
@@ -298,7 +465,7 @@ class TestRun:
         【テスト対象】run（存在しない base）
         【期待結果】終了コード 2
         """
-        code, _ = tool.run(repo, base="no-such-commit", days=7, now=NOW)
+        code, _, _ = tool.run(repo, base="no-such-commit", days=7, now=NOW)
 
         assert code == 2
 
@@ -309,7 +476,7 @@ class TestRun:
         """
         (repo / "backend" / "uv.lock").unlink()
 
-        code, text = tool.run(repo, base="HEAD", days=7, now=NOW)
+        code, text, _ = tool.run(repo, base="HEAD", days=7, now=NOW)
 
         assert code == 2
         assert "uv.lock がありません" in text

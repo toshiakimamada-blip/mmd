@@ -150,6 +150,41 @@ class TestImageBase:
         assert "ubuntu:24.04" in bases
 
 
+class TestImageAptRefresh:
+    """イメージの apt の更新の取り込み（runtime の段）。"""
+
+    def runtime_stage(self, dockerfile_text: str) -> str:
+        return dockerfile_text.split("FROM base AS runtime", 1)[1]
+
+    def test_should_fail_the_apt_update_on_any_error(self, dockerfile_text):
+        """
+        【テスト対象】Dockerfile の runtime の段の apt-get update
+        【期待結果】すべて `apt-get --error-on=any update`。apt-get update は、通信に失敗しても
+                    終了コード 0 で終わり、そのまま upgrade へ進むと、セキュリティの更新を
+                    取り込まずに、成功したように見えるため
+        """
+        runtime = self.runtime_stage(dockerfile_text)
+
+        updates = re.findall(r"apt-get (?:--error-on=any )?update", runtime)
+
+        assert updates, "runtime の段に apt-get update がありません"
+        assert all(update == "apt-get --error-on=any update" for update in updates)
+
+    def test_should_upgrade_and_refresh_in_the_runtime_stage(self, dockerfile_text):
+        """
+        【テスト対象】Dockerfile の runtime の段の更新の取り込み
+        【期待結果】`apt-get upgrade` と、ビルドのたびに値を変えられる `ARG APT_REFRESH` がある。
+                    ARG は、upgrade を含む RUN の中で使われる（使わない ARG は、層の使い回しを
+                    止めない）
+        """
+        runtime = self.runtime_stage(dockerfile_text)
+
+        assert "apt-get upgrade -y" in runtime
+        assert re.search(r"^ARG APT_REFRESH=", runtime, re.MULTILINE)
+        run = runtime.split("ARG APT_REFRESH=", 1)[1].split("\n\n", 1)[0]
+        assert "${APT_REFRESH}" in run and "apt-get upgrade" in run
+
+
 class TestModelDefinitions:
     """AI モデルの定義（config/models.toml）。"""
 

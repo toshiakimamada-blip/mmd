@@ -81,7 +81,7 @@ step "版の固定（uv.lock・package-lock.json・AI モデルの定義）"
 (cd "${root}/backend" && uv lock --check) >/dev/null 2>"${tmp}/uv-lock-check.err" \
   || fail "uv.lock が pyproject.toml と合っていません。backend/ で uv lock を実行してください" "${tmp}/uv-lock-check.err"
 (cd "${root}/frontend" && "${node_runner}" npm ci --dry-run) >/dev/null 2>"${tmp}/npm-ci.err" \
-  || fail "package-lock.json が package.json と合っていません。tools/with-pinned-node.sh で npm install を実行してください" "${tmp}/npm-ci.err"
+  || fail "npm ci --dry-run に失敗しました。package-lock.json と package.json のずれ、Node.js と npm の版（Node.js 24 以上・npm 11.10 以上が要ります）、通信の失敗のいずれかです。出力の末尾で確かめてください" "${tmp}/npm-ci.err"
 python3 -I "${report_tool}" models --models-file "${root}/config/models.toml" \
   --backend-src "${root}/backend/src" 2>"${tmp}/models.err" \
   || fail "AI モデルの定義で、版が固定されていません" "${tmp}/models.err"
@@ -90,9 +90,12 @@ python3 -I "${report_tool}" models --models-file "${root}/config/models.toml" \
 step "Python の依存（pip-audit）"
 # 出荷するイメージの 2 つの環境に入る依存だけを書き出す。テスト用の依存（dev）と audit は入れない。
 # 環境の条件（; 以降）と、PyTorch の CPU 版の印（+cpu）は、脆弱性の照合のために外す。
+# 書き出しは、いったんファイルへ書き、uv の失敗を見逃さない（パイプの途中の失敗は、無言の終了になる）。
 (cd "${root}/backend" && uv export --locked --no-emit-project --no-hashes --no-default-groups \
-  --group interpreter --group generation --group conversion 2>/dev/null) \
-  | { grep -v '^[[:space:]]*#' || true; } \
+  --group interpreter --group generation --group conversion) \
+  >"${tmp}/uv-export.txt" 2>"${tmp}/uv-export.err" \
+  || fail "uv export に失敗しました（uv.lock を読めません）" "${tmp}/uv-export.err"
+{ grep -v '^[[:space:]]*#' "${tmp}/uv-export.txt" || true; } \
   | sed -e 's/ ;.*$//' -e 's/+cpu$//' \
   | sort -u >"${tmp}/requirements.txt"
 if [ "$(wc -l <"${tmp}/requirements.txt")" -lt 10 ]; then
@@ -121,9 +124,10 @@ render_arguments=()
 if [ "${skip_image}" -eq 0 ]; then
   step "イメージの apt（セキュリティの更新が出ている部品）"
   # 作ったイメージの中で、apt の一覧を新しくして、更新が出ている部品を調べる。root で動かす（apt のため）。
-  # apt-get update が失敗したら、古い一覧のまま「更新なし」と出さないよう、ここで止める。
+  # apt-get update は、通信に失敗しても終了コード 0 で終わる（一覧が空のまま「更新なし」に見える）。
+  # --error-on=any を付けて、失敗を 100 にし、ここで止める。
   (cd "${root}" && docker compose run --rm --no-deps -T --user root --entrypoint sh app \
-    -c 'apt-get update -qq >/dev/null && apt list --upgradable 2>/dev/null') \
+    -c 'apt-get --error-on=any update -qq >/dev/null && apt list --upgradable 2>/dev/null') \
     >"${tmp}/apt.txt" 2>"${tmp}/apt.err" \
     || fail "イメージの apt を確かめられません。docker compose build を済ませ、ネットワークに接続してください" "${tmp}/apt.err"
   render_arguments+=(--apt "${tmp}/apt.txt")
@@ -138,9 +142,15 @@ python3 -I "${report_tool}" render \
   --when "${when}" --label "${label}" \
   --command "scripts/check-vulnerabilities.sh${original_arguments:+ ${original_arguments}}" \
   ${render_arguments[@]+"${render_arguments[@]}"} >"${tmp}/report.md" || status=$?
-if [ "${status}" -eq 2 ]; then
-  exit 2
-fi
+# render の終了コードは、0（指摘なし）か 1（指摘あり）だけ。ほかの値と、記録の形でない出力は、
+# 確認の失敗として扱う（道具が動かなかったときに、指摘ありや指摘なしと取り違えない）。
+case "${status}" in
+  0 | 1) ;;
+  2) exit 2 ;;
+  *) fail "レポートの道具が、想定外の終了コード ${status} で終わりました" ;;
+esac
+head -c 3 "${tmp}/report.md" | grep -q '^## ' \
+  || fail "レポートの道具の出力が、記録の形ではありません" "${tmp}/report.md"
 
 cat "${tmp}/report.md"
 if [ "${record}" -eq 1 ]; then

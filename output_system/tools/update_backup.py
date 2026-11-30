@@ -7,14 +7,18 @@
 場合だけ、この控えを記録データベースへ戻す。戻すと、更新後に作られた記録と、更新後に変わった記録が
 失われる。手順は docs/operations.md の「更新前の控えへ戻す」にある。
 
-2 つの操作がある。標準ライブラリだけで動く 1 つのファイルで、アプリのコンテナの Python で動かす。
+3 つの操作がある。標準ライブラリだけで動く 1 つのファイルで、アプリのコンテナの Python で動かす。
 
   inspect   記録データベースと控えの状態を調べ、控えへ戻すと失われる会議を数える
-            （何も書き換えない）。
+            （何も書き換えない）。--previous-version に、前の版のイメージが知る構造の版を渡すと、
+            記録の構造の版と控えの版を、それと比べて、戻す場面（1 または 2・3・4）も出す。
   restore   控えを記録データベースへ戻す。利用者が了承した、失われる会議の件数
             （--approved-lost-count）が、いまの件数と一致しないときは、何も書き換えずに止まる。
+            記録データベースを、ほかのプロセスが使っているときも、止まる（アプリが動いている疑い）。
+            置き換えが終わるまで、記録データベースを排他で握る。
+  recover   確定の途中で止まった -journal を、SQLite に元へ戻させる（下を参照）。
 
-使い方（output_system/ で実行する。restore の前に、アプリのコンテナを止めておく）:
+使い方（output_system/ で実行する。restore と recover の前に、アプリのコンテナを止めておく）:
 
   docker compose run --rm --no-deps -T --entrypoint python3 app -I - inspect \\
       < tools/update_backup.py
@@ -23,12 +27,20 @@
 
 記録の置き場は、環境変数 MMD_RECORDS_DIR（コンテナの中では設定済み）か、--records-dir で指す。
 
-記録データベースか控えに、確定の途中で止まった -journal が残っているときは、読み取り専用では
-開けず、どちらの操作も止まる。そのときは、アプリのコンテナを一度起動して止め（SQLite が元へ
-戻す）、やり直す。
+確定の途中で止まった -journal が残っているとき
+- 記録データベースの -journal は、アプリが書き込みの確定の途中で止まったときに残る。SQLite は、
+  書き込みで開いたときに元へ戻す。アプリは、起動のたびに記録データベースを開くため、起動で戻る。
+- 控えの -journal は、アプリが記録を削除する途中（控えから会議を消す確定の途中）で止まったときに
+  残る。アプリは、起動時に控えを開かない（書きかけの控えを消すだけ）。控えを開くのは、記録の削除の
+  ときだけのため、アプリを起動しても、控えの -journal は戻らない。
+- 残ったままだと、inspect と restore は、読み取り専用では開けず、止まる。アプリを止めたまま、
+  recover を実行する。recover は、2 つのファイルを書き込みで 1 回開き（SQLite が -journal を
+  元へ戻す）、戻したファイルの名前を出す。確定していなかった変更は、元に戻る。控えの削除の途中なら、
+  消しかけだった会議が、控えへ戻る（記録データベースには、まだ残っているため、整合する）。
 
 出力は JSON。会議のタイトル・字幕・要約・質問の本文は、出力しない（会議番号・開始日時・状態だけ）。
-利用者へ伝えるタイトルは、会議の一覧の API（GET /api/meetings）から、会議番号で引く。
+タイトルは、会議の内容にあたる。導入と更新を担う AI には、読ませない。利用者へは、開始日時で伝え、
+利用者が「会議の一覧」の画面で探す。
 
 「失われる会議」の数え方
 - 作られた会議: 記録データベースにあり、控えに無い会議。
@@ -45,6 +57,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 from datetime import UTC, datetime
@@ -68,6 +81,8 @@ _LEFTOVER_FILE_NAMES: Final = (
 )
 # ほかの接続が書き込み中のときに待つ秒数。
 _BUSY_TIMEOUT_SECONDS: Final = 5.0
+# 記録データベースを排他で握るときの待ち時間（秒）。ほかのプロセスが使っていれば、この時間で諦める。
+_LOCK_WAIT_SECONDS: Final = 1.0
 # 作る控えと同じ権限（作った利用者だけが読み書きできる）。
 _FILE_MODE: Final = 0o600
 
@@ -81,9 +96,18 @@ def _quote(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
 
+def _read_only_uri(path: Path) -> str:
+    """読み取り専用で開くための URI。パスの ?・#・% は、URI の形に直す（as_uri が行う）。
+
+    `file:{path}?mode=ro` のように、パスをそのまま埋めると、パスの中の ? や # が、
+    問い合わせや断片として読まれ、別のファイルを、読み取り専用ではなく開いてしまう。
+    """
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
 def _open_read_only(path: Path) -> sqlite3.Connection:
     """読み取り専用で開く。ファイルを作らず、書き換えない。"""
-    uri = f"file:{path}?mode=ro"
+    uri = _read_only_uri(path)
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
         # 開いた直後に読んで、壊れたファイルや書きかけの -journal を、ここで見つける。
@@ -113,21 +137,15 @@ def _tables_with_meeting_id(connection: sqlite3.Connection) -> dict[str, list[st
     return result
 
 
-def _summarize(path: Path) -> dict[str, Any]:
-    """記録データベースか控えの、ファイルの状態を返す。"""
-    if not path.is_file():
-        return {"path": str(path), "exists": False}
-    connection = _open_read_only(path)
-    try:
-        user_version = connection.execute("PRAGMA user_version").fetchone()[0]
-        tables = _tables_with_meeting_id(connection)
-        meeting_count = (
-            connection.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
-            if "meetings" in tables
-            else 0
-        )
-    finally:
-        connection.close()
+def _summarize_connection(connection: sqlite3.Connection, path: Path) -> dict[str, Any]:
+    """開いた接続から、記録データベースか控えの状態を読む。"""
+    user_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    tables = _tables_with_meeting_id(connection)
+    meeting_count = (
+        connection.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
+        if "meetings" in tables
+        else 0
+    )
     return {
         "path": str(path),
         "exists": True,
@@ -135,6 +153,17 @@ def _summarize(path: Path) -> dict[str, Any]:
         "user_version": user_version,
         "meeting_count": meeting_count,
     }
+
+
+def _summarize(path: Path) -> dict[str, Any]:
+    """記録データベースか控えの、ファイルの状態を返す。"""
+    if not path.is_file():
+        return {"path": str(path), "exists": False}
+    connection = _open_read_only(path)
+    try:
+        return _summarize_connection(connection, path)
+    finally:
+        connection.close()
 
 
 def _digests(connection: sqlite3.Connection, table: str, columns: list[str]) -> dict[str, str]:
@@ -203,29 +232,19 @@ def _meeting_row(connection: sqlite3.Connection, meeting_id: str) -> dict[str, A
     }
 
 
-def count_lost_meetings(records_path: Path, backup_path: Path) -> dict[str, Any]:
-    """控えを記録データベースへ戻すと失われる会議を数える。何も書き換えない。"""
-    records = _open_read_only(records_path)
-    try:
-        backup = _open_read_only(backup_path)
-        try:
-            columns = _comparison_columns(
-                _tables_with_meeting_id(records), _tables_with_meeting_id(backup)
-            )
-            current = _meeting_fingerprints(records, columns)
-            before = _meeting_fingerprints(backup, columns)
-            created = sorted(set(current) - set(before))
-            changed = sorted(
-                meeting_id
-                for meeting_id in set(current) & set(before)
-                if current[meeting_id] != before[meeting_id]
-            )
-            created_rows = [_meeting_row(records, meeting_id) for meeting_id in created]
-            changed_rows = [_meeting_row(records, meeting_id) for meeting_id in changed]
-        finally:
-            backup.close()
-    finally:
-        records.close()
+def _count_lost(records: sqlite3.Connection, backup: sqlite3.Connection) -> dict[str, Any]:
+    """開いた 2 つの接続から、控えを戻すと失われる会議を数える。"""
+    columns = _comparison_columns(_tables_with_meeting_id(records), _tables_with_meeting_id(backup))
+    current = _meeting_fingerprints(records, columns)
+    before = _meeting_fingerprints(backup, columns)
+    created = sorted(set(current) - set(before))
+    changed = sorted(
+        meeting_id
+        for meeting_id in set(current) & set(before)
+        if current[meeting_id] != before[meeting_id]
+    )
+    created_rows = [_meeting_row(records, meeting_id) for meeting_id in created]
+    changed_rows = [_meeting_row(records, meeting_id) for meeting_id in changed]
     created_rows.sort(key=lambda row: (row["started_at"] or "", row["meeting_id"]))
     changed_rows.sort(key=lambda row: (row["started_at"] or "", row["meeting_id"]))
     return {
@@ -238,8 +257,58 @@ def count_lost_meetings(records_path: Path, backup_path: Path) -> dict[str, Any]
     }
 
 
-def inspect(directory: Path) -> dict[str, Any]:
-    """記録データベースと控えの状態と、控えへ戻すと失われる会議を返す。何も書き換えない。"""
+def count_lost_meetings(records_path: Path, backup_path: Path) -> dict[str, Any]:
+    """控えを記録データベースへ戻すと失われる会議を数える。何も書き換えない。"""
+    records = _open_read_only(records_path)
+    try:
+        backup = _open_read_only(backup_path)
+        try:
+            return _count_lost(records, backup)
+        finally:
+            backup.close()
+    finally:
+        records.close()
+
+
+def assess_rollback(
+    records: dict[str, Any], backup: dict[str, Any], previous_version: int
+) -> dict[str, Any]:
+    """前の版のイメージが知る構造の版と比べて、前の版へ戻す場面を決める。
+
+    - 記録の構造の版が、前の版と同じ: 場面 1 または 2。新しい版が開始できない状態なら 1、
+      動いていて不具合があるなら 2。どちらも、前の版のイメージへ戻すだけでよい。
+    - 記録の構造の版が、前の版より新しい: 構造の更新が済んでいる。控えがあり、その版が前の版と
+      一致すれば場面 3（既定は、新しい版を直して進める）。控えが無い、または版が違えば場面 4。
+    - 前の版より古い、または記録が無い: 想定外。戻す前に調べる。
+    """
+    if not records["exists"]:
+        relation = "missing"
+    elif records["user_version"] == previous_version:
+        relation = "same"
+    elif records["user_version"] > previous_version:
+        relation = "newer"
+    else:
+        relation = "older"
+    matches = bool(backup["exists"] and backup["user_version"] == previous_version)
+    if relation == "same":
+        scene = "1_or_2"
+    elif relation == "newer":
+        scene = "3" if matches else "4"
+    else:
+        scene = "unexpected"
+    return {
+        "previous_schema_version": previous_version,
+        "records_relation": relation,
+        "backup_matches_previous": matches,
+        "scene": scene,
+    }
+
+
+def inspect(directory: Path, previous_version: int | None = None) -> dict[str, Any]:
+    """記録データベースと控えの状態と、控えへ戻すと失われる会議を返す。何も書き換えない。
+
+    previous_version を渡すと、前の版のイメージが知る構造の版と比べた、戻す場面も返す。
+    """
     records_path = directory / DATABASE_FILE_NAME
     backup_path = directory / BACKUP_FILE_NAME
     report: dict[str, Any] = {
@@ -249,7 +318,49 @@ def inspect(directory: Path) -> dict[str, Any]:
     }
     if report["records"]["exists"] and report["backup"]["exists"]:
         report["restore_loss"] = count_lost_meetings(records_path, backup_path)
+    if previous_version is not None:
+        report["rollback_assessment"] = assess_rollback(
+            report["records"], report["backup"], previous_version
+        )
     return report
+
+
+def recover(directory: Path) -> dict[str, Any]:
+    """確定の途中で止まった -journal を、SQLite に元へ戻させる。アプリは止めておく。
+
+    -journal が残っている記録データベースと控えを、書き込みで 1 回開く（SQLite が、開くときに
+    元へ戻す）。-journal が無いファイルは、開かない。ほかのプロセスが使っているときは、止まる。
+
+    Returns:
+        recovered（戻したファイルの名前）と、still_present（戻したあとも -journal が残った名前。
+        中身が空などで、SQLite が戻さなかったもの）。
+    """
+    recovered: list[str] = []
+    still_present: list[str] = []
+    for name in (DATABASE_FILE_NAME, BACKUP_FILE_NAME):
+        path = directory / name
+        journal = Path(f"{path}{_JOURNAL_SUFFIX}")
+        if not path.is_file() or not journal.exists():
+            continue
+        connection = None
+        try:
+            connection = sqlite3.connect(path, timeout=_LOCK_WAIT_SECONDS)
+            connection.execute("PRAGMA schema_version").fetchone()
+        except sqlite3.Error as error:
+            raise ToolError(
+                f"{name} を書き込みで開けません（{type(error).__name__}）。"
+                "ほかのプロセスが使っています（アプリのコンテナが動いていないか確かめてください）。"
+                "または、ファイルが壊れています"
+            ) from error
+        finally:
+            if connection is not None:
+                connection.close()
+        (still_present if journal.exists() else recovered).append(name)
+    return {
+        "recovered": recovered,
+        "still_present": still_present,
+        "leftover_files": [name for name in _LEFTOVER_FILE_NAMES if (directory / name).exists()],
+    }
 
 
 def _fsync_file(path: Path) -> None:
@@ -283,16 +394,38 @@ def _check_integrity(path: Path) -> dict[str, Any]:
     return _summarize(path)
 
 
+def _hold_exclusive(path: Path) -> sqlite3.Connection:
+    """記録データベースを、ほかのプロセスが使っていないことを確かめて、排他で握る。
+
+    書き込みの確定を、排他（BEGIN EXCLUSIVE）で始める。アプリが動いて、読み書きしていれば、
+    短い待ち時間のあとで、取れずに止まる。取れたら、閉じるまで握る（置き換えが終わるまで、
+    ほかのプロセスが、古いファイルを使えない）。何も書き込まない。
+    """
+    connection = sqlite3.connect(path, timeout=_LOCK_WAIT_SECONDS, isolation_level=None)
+    try:
+        connection.execute("BEGIN EXCLUSIVE")
+    except sqlite3.Error as error:
+        connection.close()
+        raise ToolError(
+            f"{path.name} を、ほかのプロセスが使っています（{type(error).__name__}）。"
+            "アプリのコンテナが動いている疑いがあります。docker compose stop app で止めて、"
+            "docker inspect で State.Running が false であることを確かめてから、やり直してください"
+        ) from error
+    return connection
+
+
 def restore(directory: Path, approved_lost_count: int) -> dict[str, Any]:
     """控えを、記録データベースへ戻す。
 
-    先に、控えの整合性と、失われる会議の件数を確かめる。件数が、利用者が了承した件数と違うときは、
-    何も書き換えずに止める。確かめた控えの複製を、別の名前で作り、その整合性を確かめてから、
-    記録データベースの名前へ置き換える。置き換えの前に、記録データベースの古い -journal を消す
-    （新しいファイルに、古い -journal が当たるのを防ぐ）。控えのファイルは、そのまま残す。
+    先に、控えの整合性を確かめ、記録データベースを排他で握る（ほかのプロセスが使っていれば、
+    止まる）。握ったまま、失われる会議の件数を数え、利用者が了承した件数と違うときは、何も
+    書き換えずに止める。控えの複製を別の名前で作り、その整合性を確かめてから、記録データベースの
+    名前へ置き換える（置き換えが終わるまで、握り続ける）。控えのファイルは、そのまま残す。
+    戻す前の記録データベースの複製は、残さない（利用者が失うと了承した会議を、残さないため）。
 
     Raises:
-        ToolError: 控えが無い・件数が違う・整合性の検査に失敗したときなど。何も書き換えていない。
+        ToolError: 控えが無い・件数が違う・ほかのプロセスが使っている・空きが足りない・整合性の
+            検査に失敗したときなど。何も書き換えていない。
     """
     records_path = directory / DATABASE_FILE_NAME
     backup_path = directory / BACKUP_FILE_NAME
@@ -303,28 +436,63 @@ def restore(directory: Path, approved_lost_count: int) -> dict[str, Any]:
     if backup_summary["user_version"] < 1:
         raise ToolError("控えの構造の版が 0 です。空の控えは、戻せません")
 
-    lost_count = 0
-    if records_path.is_file():
-        records_summary = _summarize(records_path)
-        if backup_summary["user_version"] > records_summary["user_version"]:
+    holder: sqlite3.Connection | None = None
+    try:
+        lost_count = 0
+        if records_path.is_file():
+            holder = _hold_exclusive(records_path)
+            records_summary = _summarize_connection(holder, records_path)
+            if backup_summary["user_version"] > records_summary["user_version"]:
+                raise ToolError(
+                    f"控えの構造の版（{backup_summary['user_version']}）が、記録データベースの版"
+                    f"（{records_summary['user_version']}）より新しいため、戻しません"
+                )
+            backup_reader = _open_read_only(backup_path)
+            try:
+                lost_count = _count_lost(holder, backup_reader)["lost_count"]
+            finally:
+                backup_reader.close()
+        if lost_count != approved_lost_count:
             raise ToolError(
-                f"控えの構造の版（{backup_summary['user_version']}）が、記録データベースの版"
-                f"（{records_summary['user_version']}）より新しいため、戻しません"
+                f"利用者が了承した件数（{approved_lost_count}）と、いま失われる件数（{lost_count}）が"
+                "違います。何も書き換えていません。利用者へ、いまの件数を伝え直して、了承を得てください"
             )
-        lost_count = count_lost_meetings(records_path, backup_path)["lost_count"]
-    if lost_count != approved_lost_count:
-        raise ToolError(
-            f"利用者が了承した件数（{approved_lost_count}）と、いま失われる件数（{lost_count}）が"
-            "違います。何も書き換えていません。利用者へ、いまの件数を伝え直して、了承を得てください"
-        )
+        free = shutil.disk_usage(directory).free
+        if free < backup_summary["size_bytes"]:
+            raise ToolError(
+                f"ディスクの空きが足りません（空き {free:,} バイト、控えの大きさ "
+                f"{backup_summary['size_bytes']:,} バイト）。何も書き換えていません"
+            )
+        _replace_with_backup(directory, backup_path, restoring_path, records_path, backup_summary)
+    finally:
+        if holder is not None:
+            holder.close()
+    after = _check_integrity(records_path)
+    return {
+        "restored": True,
+        "lost_count": lost_count,
+        "records": after,
+        "backup": _summarize(backup_path),
+    }
 
-    # 控えは書き換えない。複製は、SQLite のバックアップの仕組みで作る（ファイルをそのまま
-    # コピーせず、一貫した内容を写す）。
+
+def _replace_with_backup(
+    directory: Path,
+    backup_path: Path,
+    restoring_path: Path,
+    records_path: Path,
+    backup_summary: dict[str, Any],
+) -> None:
+    """控えの複製を作り、整合性を確かめてから、記録データベースの名前へ置き換える。"""
     restoring_path.unlink(missing_ok=True)
     descriptor = os.open(restoring_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
     os.close(descriptor)
     try:
-        source = sqlite3.connect(backup_path, timeout=_BUSY_TIMEOUT_SECONDS)
+        # 控えは、読み取り専用で開く（書き換えない）。複製は、SQLite のバックアップの仕組みで作る
+        # （ファイルをそのままコピーせず、一貫した内容を写す）。
+        source = sqlite3.connect(
+            _read_only_uri(backup_path), uri=True, timeout=_BUSY_TIMEOUT_SECONDS
+        )
         try:
             target = sqlite3.connect(restoring_path)
             try:
@@ -339,6 +507,7 @@ def restore(directory: Path, approved_lost_count: int) -> dict[str, Any]:
             raise ToolError("戻す複製の構造の版が、控えと違います。何も置き換えていません")
         if restored_check["meeting_count"] != backup_summary["meeting_count"]:
             raise ToolError("戻す複製の会議の数が、控えと違います。何も置き換えていません")
+        # 古い -journal が、新しいファイルに当たらないよう、置き換えの前に消す。
         Path(f"{records_path}{_JOURNAL_SUFFIX}").unlink(missing_ok=True)
         os.replace(restoring_path, records_path)
         _fsync_directory(directory)
@@ -346,13 +515,6 @@ def restore(directory: Path, approved_lost_count: int) -> dict[str, Any]:
         restoring_path.unlink(missing_ok=True)
         Path(f"{restoring_path}{_JOURNAL_SUFFIX}").unlink(missing_ok=True)
         raise
-    after = _check_integrity(records_path)
-    return {
-        "restored": True,
-        "lost_count": lost_count,
-        "records": after,
-        "backup": _summarize(backup_path),
-    }
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -366,7 +528,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="記録の置き場（既定: 環境変数 MMD_RECORDS_DIR）",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("inspect", help="状態を調べ、戻すと失われる会議を数える（書き換えない）")
+    inspect_parser = commands.add_parser(
+        "inspect", help="状態を調べ、戻すと失われる会議を数える（書き換えない）"
+    )
+    inspect_parser.add_argument(
+        "--previous-version",
+        type=int,
+        help="前の版のイメージが知る構造の版。渡すと、戻す場面（rollback_assessment）も出す",
+    )
+    commands.add_parser(
+        "recover", help="確定の途中で止まった -journal を、SQLite に元へ戻させる（アプリは止める）"
+    )
     restore_parser = commands.add_parser("restore", help="控えを記録データベースへ戻す")
     restore_parser.add_argument(
         "--approved-lost-count",
@@ -389,7 +561,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         if arguments.command == "inspect":
-            result = inspect(directory)
+            result = inspect(directory, previous_version=arguments.previous_version)
+        elif arguments.command == "recover":
+            result = recover(directory)
         else:
             if arguments.approved_lost_count < 0:
                 parser.error("--approved-lost-count は 0 以上にしてください")

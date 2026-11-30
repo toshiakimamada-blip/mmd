@@ -10,9 +10,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 import pytest
@@ -381,6 +383,311 @@ class TestRestore:
 
         assert sha256(directory / DATABASE_FILE_NAME) == before
         assert not (directory / "records.sqlite3.restoring").exists()
+
+
+class TestRestoreSafety:
+    """restore: アプリが止まっていること、空き容量、パスの特殊文字、複製を残さないこと。"""
+
+    def test_should_refuse_while_another_process_is_writing_the_records(self, updated):
+        """
+        【テスト対象】restore（記録データベースを、ほかのプロセスが使っている）
+        【テスト内容】別の接続が、書き込む確定の途中（BEGIN IMMEDIATE）のまま、restore を呼ぶ
+        【期待結果】ToolError（アプリが動いている疑い）で止まり、2 つのファイルは変わらない
+        """
+        directory, _ = updated
+        before = {path.name: sha256(path) for path in directory.iterdir()}
+        holder = sqlite3.connect(directory / DATABASE_FILE_NAME, isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(tool.ToolError, match="使っています"):
+                tool.restore(directory, approved_lost_count=0)
+        finally:
+            holder.close()
+
+        assert {path.name: sha256(path) for path in directory.iterdir()} == before
+
+    def test_should_hold_the_lock_until_the_file_is_replaced(self, updated, monkeypatch):
+        """
+        【テスト対象】restore（置き換えの間の排他）
+        【テスト内容】置き換え（os.replace）の直前に、別の接続で書き込みの確定を始めようとする
+        【期待結果】始められない（待ち時間のあとで、ロックの失敗になる）。
+                    置き換えが終わるまで、道具が記録データベースを握っているため
+        """
+        directory, _ = updated
+        real_replace = os.replace
+        outcome: dict[str, bool] = {}
+
+        def replace(source, destination):
+            competitor = sqlite3.connect(directory / DATABASE_FILE_NAME, timeout=0.05)
+            try:
+                competitor.execute("BEGIN IMMEDIATE")
+                outcome["competitor_got_the_lock"] = True
+            except sqlite3.OperationalError:
+                outcome["competitor_got_the_lock"] = False
+            finally:
+                competitor.close()
+            real_replace(source, destination)
+
+        monkeypatch.setattr(tool.os, "replace", replace)
+
+        tool.restore(directory, approved_lost_count=0)
+
+        assert outcome == {"competitor_got_the_lock": False}
+        assert user_version(directory / DATABASE_FILE_NAME) == 1
+
+    def test_should_not_leave_a_copy_of_the_records_that_were_replaced(self, updated):
+        """
+        【テスト対象】restore（戻す前の記録データベースの複製）
+        【期待結果】戻したあとの置き場に、記録データベースと控えのほか、何も残らない。
+                    利用者が失うと了承した会議を、複製として残さないため
+        """
+        directory, meeting_ids = updated
+        add_changes_after_update(directory, meeting_ids)
+
+        tool.restore(directory, approved_lost_count=3)
+
+        assert sorted(path.name for path in directory.iterdir()) == sorted(
+            [DATABASE_FILE_NAME, BACKUP_FILE_NAME]
+        )
+
+    def test_should_refuse_when_there_is_not_enough_free_space_for_the_copy(
+        self, updated, monkeypatch
+    ):
+        """
+        【テスト対象】restore（空き容量）
+        【テスト内容】ディスクの空きが、控えの大きさより小さい状況を作る
+        【期待結果】ToolError（空き容量の不足）で止まり、書きかけのファイルも残らない
+        """
+        directory, _ = updated
+        usage = namedtuple("usage", "total used free")
+        size = (directory / BACKUP_FILE_NAME).stat().st_size
+        monkeypatch.setattr(
+            shutil, "disk_usage", lambda path: usage(10 * size, 10 * size, size - 1)
+        )
+        before = {path.name: sha256(path) for path in directory.iterdir()}
+
+        with pytest.raises(tool.ToolError, match="空き"):
+            tool.restore(directory, approved_lost_count=0)
+
+        assert {path.name: sha256(path) for path in directory.iterdir()} == before
+
+    def test_should_work_in_a_directory_whose_name_has_uri_special_characters(self, tmp_path):
+        """
+        【テスト対象】inspect と restore（パスの特殊文字）
+        【テスト内容】置き場の名前に、?・#・% を含む。SQLite の URI へ、そのまま埋めると、
+                    パスの一部が問い合わせとして読まれ、別のファイルを（書き込みで）開いてしまう
+        【期待結果】調べられ、戻せる。控えは、読み取り専用で開かれ、変わらない
+        """
+        directory = tmp_path / "a?b#c%d"
+        directory.mkdir()
+        meeting_ids = seed_version_one(directory, meetings=2)
+        assert open_and_close(directory, version_two_migrations()) == 2
+        add_changes_after_update(directory, meeting_ids)
+        backup_hash = sha256(directory / BACKUP_FILE_NAME)
+
+        report = tool.inspect(directory)
+        result = tool.restore(directory, approved_lost_count=report["restore_loss"]["lost_count"])
+
+        assert report["restore_loss"]["lost_count"] == 3
+        assert result["restored"] is True
+        assert sha256(directory / BACKUP_FILE_NAME) == backup_hash
+        assert user_version(directory / DATABASE_FILE_NAME) == 1
+
+
+class TestRecover:
+    """recover: 確定の途中で止まった -journal を、SQLite に元へ戻させる（アプリは止めておく）。"""
+
+    def make_hot_journal(self, directory: Path, meeting_id: str, target: str) -> None:
+        """target（記録データベースか控え）を、確定の途中で止まった状態にする。"""
+        path = directory / target
+        connection = sqlite3.connect(path, isolation_level=None)
+        try:
+            connection.execute("BEGIN")
+            connection.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) "
+                "INSERT INTO subtitles (meeting_id, sequence, original_text, translated_text, "
+                f"spoken_at) SELECT '{meeting_id}', 100 + i, hex(randomblob(400)), NULL, 1 FROM n"
+            )
+            connection.execute("COMMIT")
+            connection.execute("PRAGMA cache_size = 1")
+            connection.execute("BEGIN")
+            connection.execute("UPDATE subtitles SET original_text = 'y' || original_text")
+            journal = Path(f"{path}-journal")
+            assert journal.exists(), "確定の途中の -journal が作れませんでした"
+            snapshot = directory / "snapshot"
+            snapshot.mkdir()
+            for name in (target, f"{target}-journal"):
+                (snapshot / name).write_bytes((directory / name).read_bytes())
+        finally:
+            connection.close()
+        for name in (target, f"{target}-journal"):
+            (directory / name).unlink(missing_ok=True)
+            (snapshot / name).rename(directory / name)
+        snapshot.rmdir()
+
+    @pytest.mark.parametrize("target", [DATABASE_FILE_NAME, BACKUP_FILE_NAME])
+    def test_should_roll_back_an_interrupted_commit_and_let_inspect_work(self, updated, target):
+        """
+        【テスト対象】recover
+        【テスト内容】記録データベース、または控えが、確定の途中で止まった状態
+                    （-journal が残る）のとき、inspect は止まる。
+                    recover を呼んでから、もう一度 inspect する
+        【期待結果】recover のあとは、-journal が消え、inspect が動く。確定していなかった変更
+                    （字幕の書き換え）は、元に戻っている
+        """
+        directory, meeting_ids = updated
+        self.make_hot_journal(directory, meeting_ids[0], target)
+        with pytest.raises(tool.ToolError, match="読み取り専用で開けません"):
+            tool.inspect(directory)
+
+        result = tool.recover(directory)
+
+        assert Path(f"{directory / target}-journal").exists() is False
+        assert target in result["recovered"]
+        assert tool.inspect(directory)["records"]["exists"] is True
+        connection = sqlite3.connect(directory / target)
+        try:
+            changed = connection.execute(
+                "SELECT COUNT(*) FROM subtitles WHERE original_text LIKE 'y%'"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        assert changed == 0
+
+    def test_should_do_nothing_when_there_is_no_journal(self, updated):
+        """
+        【テスト対象】recover（-journal が無い）
+        【期待結果】何も書き換えず、recovered は空。ファイルの内容は変わらない
+        """
+        directory, _ = updated
+        before = {path.name: sha256(path) for path in directory.iterdir()}
+
+        result = tool.recover(directory)
+
+        assert result["recovered"] == []
+        assert {path.name: sha256(path) for path in directory.iterdir()} == before
+
+    def test_should_refuse_while_another_process_is_using_the_file(self, updated, monkeypatch):
+        """
+        【テスト対象】recover（アプリが動いている）
+        【テスト内容】-journal が残った記録データベースを、書き込みで開こうとすると、
+                    ほかのプロセスが使っていて、ロックの失敗になる状況を作る
+        【期待結果】ToolError（使っています）。動いているアプリの確定を、横取りしない
+        """
+        directory, meeting_ids = updated
+        self.make_hot_journal(directory, meeting_ids[0], DATABASE_FILE_NAME)
+        real_connect = sqlite3.connect
+
+        def locked(target, *args, **kwargs):
+            if str(target).endswith(DATABASE_FILE_NAME):
+                raise sqlite3.OperationalError("database is locked")
+            return real_connect(target, *args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", locked)
+
+        with pytest.raises(tool.ToolError, match="使っています"):
+            tool.recover(directory)
+
+    def test_should_be_selectable_from_the_command_line(self, updated, capsys):
+        """
+        【テスト対象】main recover
+        【期待結果】コマンドの引数で選べて、終了コード 0 と、JSON（recovered・still_present）が出る
+        """
+        directory, _ = updated
+
+        exit_code = tool.main(["--records-dir", str(directory), "recover"])
+
+        output = json.loads(capsys.readouterr().out)
+        assert exit_code == 0
+        assert output["recovered"] == [] and output["still_present"] == []
+
+
+class TestPreviousVersion:
+    """inspect --previous-version: 前の版のイメージが知る構造の版と比べて、戻す場面を決める。"""
+
+    def assess(self, directory: Path, previous: int) -> dict:
+        return tool.inspect(directory, previous_version=previous)["rollback_assessment"]
+
+    def test_should_say_scene_two_when_the_structure_is_the_same_as_the_previous_version(
+        self, tmp_path
+    ):
+        """
+        【テスト対象】inspect --previous-version（構造が前の版と同じ）
+        【テスト内容】記録データベースが版 1、前の版のイメージが知る版も 1
+        【期待結果】場面は「1 または 2」（開始できない状態なら 1。そうでなければ 2）。
+                    前の版のイメージで、そのまま開ける
+        """
+        seed_version_one(tmp_path, meetings=1)
+
+        assessment = self.assess(tmp_path, 1)
+
+        assert assessment["records_relation"] == "same"
+        assert assessment["scene"] == "1_or_2"
+
+    def test_should_say_scene_three_when_the_structure_is_newer_and_the_backup_matches(
+        self, updated
+    ):
+        """
+        【テスト対象】inspect --previous-version（構造が新しく、控えが前の版）
+        【テスト内容】記録データベースが版 2、控えが版 1、前の版のイメージが知る版は 1
+        【期待結果】場面 3。控えの版が、前の版と一致している
+        """
+        directory, _ = updated
+
+        assessment = self.assess(directory, 1)
+
+        assert assessment["records_relation"] == "newer"
+        assert assessment["backup_matches_previous"] is True
+        assert assessment["scene"] == "3"
+
+    def test_should_say_scene_four_when_the_structure_is_newer_and_there_is_no_usable_backup(
+        self, updated
+    ):
+        """
+        【テスト対象】inspect --previous-version（構造が新しく、使える控えが無い）
+        【テスト内容】控えを消した場合と、控えの版が前の版と違う場合
+        【期待結果】どちらも場面 4（前の版のイメージだけへ戻してはいけない）
+        """
+        directory, _ = updated
+        execute(directory / BACKUP_FILE_NAME, "PRAGMA user_version = 3")
+        assert self.assess(directory, 1)["scene"] == "4"
+        assert self.assess(directory, 1)["backup_matches_previous"] is False
+
+        (directory / BACKUP_FILE_NAME).unlink()
+        assessment = self.assess(directory, 1)
+
+        assert assessment["scene"] == "4"
+        assert assessment["backup_matches_previous"] is False
+
+    def test_should_flag_a_structure_older_than_the_previous_version(self, tmp_path):
+        """
+        【テスト対象】inspect --previous-version（構造が、前の版より古い）
+        【期待結果】場面は「想定外」。前の版が知る版より古い記録は、本来、起動で更新されている
+        """
+        seed_version_one(tmp_path, meetings=1)
+
+        assessment = self.assess(tmp_path, 2)
+
+        assert assessment["records_relation"] == "older"
+        assert assessment["scene"] == "unexpected"
+
+    def test_should_be_selectable_from_the_command_line(self, updated, capsys):
+        """
+        【テスト対象】main inspect --previous-version
+        【期待結果】コマンドの引数で渡せて、JSON に rollback_assessment が出る。
+                    引数を付けないときは、出ない
+        """
+        directory, _ = updated
+
+        assert (
+            tool.main(["--records-dir", str(directory), "inspect", "--previous-version", "1"]) == 0
+        )
+        with_version = json.loads(capsys.readouterr().out)
+        assert tool.main(["--records-dir", str(directory), "inspect"]) == 0
+        without = json.loads(capsys.readouterr().out)
+
+        assert with_version["rollback_assessment"]["scene"] == "3"
+        assert "rollback_assessment" not in without
 
 
 class TestCommand:

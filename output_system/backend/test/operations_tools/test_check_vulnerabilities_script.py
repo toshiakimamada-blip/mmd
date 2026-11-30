@@ -24,6 +24,10 @@ case "$1 $2" in
     [ -n "${FAKE_UV_WARNINGS:-}" ] && printf '%s\n' "$FAKE_UV_WARNINGS" >&2
     exit "${FAKE_UV_LOCK_EXIT:-0}" ;;
   "export --locked")
+    if [ "${FAKE_UV_EXPORT_EXIT:-0}" -ne 0 ]; then
+      echo "uv: export failed" >&2
+      exit "$FAKE_UV_EXPORT_EXIT"
+    fi
     for n in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "package$n==1.$n"; echo "    # via x"; done
     echo "torch==2.14.1+cpu ; sys_platform != 'darwin'"
     echo "colorama==0.4.6 ; sys_platform == 'win32'"
@@ -40,6 +44,12 @@ case "$1 $2" in
     exit "${FAKE_PIP_AUDIT_EXIT:-0}" ;;
 esac
 exit 99
+"""
+
+FAKE_PYTHON = r"""#!/usr/bin/env bash
+# render のときだけ、環境変数で指した終了コードで終わる。ほかは、本物の python3 を動かす。
+if [[ " $* " == *" render "* && -n "${FAKE_RENDER_EXIT:-}" ]]; then exit "$FAKE_RENDER_EXIT"; fi
+exec "$REAL_PYTHON3" "$@"
 """
 
 FAKE_NODE_RUNNER = r"""#!/usr/bin/env bash
@@ -126,6 +136,7 @@ class Sandbox:
         self.bin.mkdir()
         self._write_command(self.bin / "uv", FAKE_UV)
         self._write_command(self.bin / "docker", FAKE_DOCKER)
+        self._write_command(self.bin / "python3", FAKE_PYTHON)
         self._write_command(base / "node-runner", FAKE_NODE_RUNNER)
         self.node_runner = base / "node-runner"
         self.pypi = base / "pypi"
@@ -136,6 +147,7 @@ class Sandbox:
             "MMD_PYPI_URL": f"file://{self.pypi}/",
             "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "NODE_RUNNER": str(self.node_runner),
+            "REAL_PYTHON3": shutil.which("python3") or "python3",
             "FAKE_LOG": str(self.log),
             "FAKE_CAPTURE_REQUIREMENTS": str(self.requirements),
         }
@@ -297,6 +309,96 @@ class TestExitCodes:
         assert result.stdout == ""
         assert "PyPI" in result.stderr
 
+    def test_should_make_apt_fail_on_any_network_error(self, sandbox):
+        """
+        【テスト対象】イメージの確認の apt-get update
+        【テスト内容】docker compose run に渡るコマンドを読む
+        【期待結果】`apt-get --error-on=any update`。apt-get update は、通信に失敗しても
+                    終了コード 0 で終わる（一覧が空のまま「更新なし」になる）ため、
+                    any を付けて、失敗を 100 にする
+        """
+        sandbox.run()
+
+        call = next(c for c in sandbox.calls() if c.startswith("docker"))
+        assert "apt-get --error-on=any update" in call
+
+    def test_should_exit_two_when_the_apt_list_is_not_a_package_list(self, sandbox):
+        """
+        【テスト対象】check-vulnerabilities.sh（apt の出力が一覧でない）
+        【テスト内容】docker が、終了コード 0 で、エラーの文だけを返す
+        【期待結果】終了コード 2。「更新なし」としない
+        """
+        sandbox.use(apt="E: Failed to fetch http://archive.ubuntu.com/ubuntu\n")
+
+        result = sandbox.run()
+
+        assert result.returncode == 2
+        assert result.stdout == ""
+
+    def test_should_exit_two_when_pip_audit_skips_a_part(self, sandbox):
+        """
+        【テスト対象】check-vulnerabilities.sh（pip-audit が調べなかった部品）
+        【テスト内容】pip-audit の結果に、skip_reason を持つ部品がある
+        【期待結果】終了コード 2。標準出力は空（調べていない部品を、指摘なしとしない）
+        """
+        sandbox.use(
+            pip_audit={
+                "dependencies": [
+                    {"name": "fastapi", "version": "1", "vulns": []},
+                    {"name": "ghost", "skip_reason": "Dependency not found on PyPI"},
+                ]
+            }
+        )
+
+        result = sandbox.run()
+
+        assert result.returncode == 2
+        assert result.stdout == ""
+        assert "ghost" in result.stderr
+
+    def test_should_exit_two_when_uv_export_fails(self, sandbox):
+        """
+        【テスト対象】check-vulnerabilities.sh（uv export の失敗）
+        【テスト内容】uv export が、失敗する（ロックファイルを読めない場合など）
+        【期待結果】終了コード 2 と、理由。無言のまま終了コード 1（指摘あり）で終わらない。
+                    pip-audit は動かさない
+        """
+        sandbox.env["FAKE_UV_EXPORT_EXIT"] = "7"
+
+        result = sandbox.run()
+
+        assert result.returncode == 2, result.stderr
+        assert "確認できませんでした" in result.stderr
+        assert "uv export" in result.stderr
+        assert not any("pip-audit" in call for call in sandbox.calls())
+
+    @pytest.mark.parametrize("code", ["3", "127", "255"])
+    def test_should_exit_two_when_the_report_tool_ends_with_an_unexpected_code(self, sandbox, code):
+        """
+        【テスト対象】check-vulnerabilities.sh（レポートの道具の終了コード）
+        【テスト内容】render が、0 と 1 以外（3・127・255）で終わる
+        【期待結果】終了コード 2。標準出力は空。0 と 1 以外を、そのまま返さない
+        """
+        sandbox.env["FAKE_RENDER_EXIT"] = code
+
+        result = sandbox.run()
+
+        assert result.returncode == 2
+        assert result.stdout == ""
+
+    def test_should_say_what_to_check_when_npm_ci_dry_run_fails(self, sandbox):
+        """
+        【テスト対象】check-vulnerabilities.sh（npm ci --dry-run の失敗の文面）
+        【期待結果】ロックのずれだけでなく、Node.js と npm の版・通信の失敗も、原因の候補に出る
+        """
+        sandbox.env["FAKE_NPM_CI_EXIT"] = "1"
+
+        result = sandbox.run()
+
+        assert result.returncode == 2
+        for word in ("package-lock.json", "Node.js", "npm の版", "通信"):
+            assert word in result.stderr, word
+
     def test_should_exit_two_when_npm_audit_fails(self, sandbox):
         """
         【テスト対象】check-vulnerabilities.sh（npm audit の失敗）
@@ -387,6 +489,26 @@ class TestExitCodes:
         assert sandbox.calls() == []
 
 
+class TestRecordInjection:
+    """記録へ書く文字列に、利用者の引数や外部の文字列が混ざっても、記録の形が崩れない。"""
+
+    def test_should_keep_the_heading_to_one_line_for_a_hostile_label(self, sandbox):
+        """
+        【テスト対象】--label（改行と Markdown の記号）
+        【テスト内容】改行・見出し・リンク・タグ・バッククォートを含む値を渡し、--record で追記する
+        【期待結果】追記で増える「## 」の行は 1 つだけ。追記した部分に、リンクとタグが入らない
+        """
+        before = sandbox.record.read_text(encoding="utf-8")
+
+        sandbox.run("--record", "--label", "x\n## 偽の見出し [a](http://evil) <i>`y`")
+
+        added = sandbox.record.read_text(encoding="utf-8")[len(before) :]
+        assert [line for line in added.splitlines() if line.startswith("## ")] != []
+        assert len([line for line in added.splitlines() if line.startswith("## ")]) == 1
+        heading = next(line for line in added.splitlines() if line.startswith("## "))
+        assert not set("[]<>`") & set(heading)
+
+
 class TestWhatIsChecked:
     """何を、どのコマンドで確かめるか。"""
 
@@ -443,7 +565,7 @@ class TestWhatIsChecked:
 
         call = next(c for c in sandbox.calls() if c.startswith("docker"))
         assert call.startswith("docker compose run --rm --no-deps -T --user root")
-        assert "apt-get update" in call and "apt list --upgradable" in call
+        assert "apt-get --error-on=any update" in call and "apt list --upgradable" in call
 
     def test_should_not_touch_the_image_with_skip_image(self, sandbox):
         """

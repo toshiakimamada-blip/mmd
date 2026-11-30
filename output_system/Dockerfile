@@ -171,13 +171,15 @@ FROM base AS runtime
 # apt-get upgrade: 土台（ubuntu:24.04）と、base の段で入れた部品を、セキュリティの更新を含む最新の版へ上げる。
 #   土台のイメージは、公開された更新を、すぐには取り込まない。`docker compose build --pull` だけでは、
 #   土台のダイジェストが同じとき、apt の層が使い回され、更新が入らない。
+# --error-on=any: 更新の一覧の取得（apt-get の update）は、通信に失敗しても終了コード 0 で終わる。
+#   付けると、失敗でビルドが止まる（付けないと、更新を取り込めないまま、成功したように見える）。
 # APT_REFRESH: ビルドのたびに違う値を渡すと、この層から後ろを作り直し、apt の最新の更新を取り込む。
 #   値を渡さないビルドは、前の層を使い回す。更新の手順は docs/operations.md にある:
 #   docker compose build --pull --build-arg APT_REFRESH="$(date +%s)"
 #   画面とサーバーの依存を作る段（frontend-build・backend-build）は、この段と別のため、使い回される。
 ARG APT_REFRESH=none
 RUN echo "apt refresh: ${APT_REFRESH}" \
-    && apt-get update \
+    && apt-get --error-on=any update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
