@@ -6,6 +6,7 @@
 - テスト: pytest（+ pytest-cov、httpx2。本物の uvicorn を起動するテストを含む）、Vitest 5（+ Testing Library、jsdom）。lint は ruff と ESLint 10
 - 実行基盤: Docker コンテナ 1 つ（土台 ubuntu:24.04）。名前付きボリューム 2 つ（記録・モデル）
 - クールダウン: uv は `exclude-newer = "7 days"`（`backend/pyproject.toml`）、npm は `min-release-age=7`（`frontend/.npmrc`）
+- 脆弱性の確認の道具: `pip-audit` は依存グループ `audit`（`uv.lock` で固定。開発環境の `uv sync` にもイメージにも入らない）。`uv run --locked --isolated --only-group audit pip-audit` で、プロジェクトの `.venv` に触れずに動かす
 - AI モデルの入手: 依存を足さず、標準ライブラリの HTTPS クライアント（urllib）で自前に行う
 - 通訳ワーカー: faster-whisper（Whisper small.en。Silero VAD の ONNX 形式が同梱。ONNX Runtime で動かす）、CTranslate2（FuguMT）、SentencePiece。依存グループ `interpreter`（`uv.lock` で固定。開発環境の `uv sync` の既定に入る）。PyTorch は使わない。出荷するイメージのアプリサーバーの環境には、このグループと `generation` だけを入れた（Dockerfile は `--no-default-groups --group interpreter --group generation`。アプリサーバー自身は取り込まない）
 - 翻訳モデルの変換: 部品（PyTorch の CPU 版 wheel、transformers、CTranslate2、SentencePiece）は依存グループ `conversion`（`uv.lock` で固定）。開発環境の `uv sync` には入り、イメージではアプリサーバーの環境に入れず `/opt/conversion-venv` にだけ入れる（展開後 約 1.33GB）。llama.cpp は、生成ワーカーの部品（下）として入れた
@@ -58,13 +59,16 @@ output_system/
 │   ├── src/components/notices/ # お知らせ帯・7 つのエラー表示パターン・確認の表示（使い方は docs/notices.md）
 │   └── test/                 # src と同じ構造。test/browser/capture-check/ は実ブラウザーで音声の取り込みを確かめる確認用のページ（ビルドの対象外。出荷しない）。test/audio/fakes.ts は偽のトラック・ストリーム・WebSocket・AudioContext・処理部
 ├── tools/with-pinned-node.sh # Dockerfile と同じ版の Node.js で、渡されたコマンド（npm install など）を実行する
+├── tools/update_backup.py    # 更新前の控え（records.before-update.sqlite3）を調べ（inspect）、利用者が了承した件数のときだけ記録データベースへ戻す（restore）。標準ライブラリだけ。コンテナの Python へ標準入力で渡して動かす。テストは backend/test/operations_tools/test_update_backup_tool.py
+├── scripts/                  # check-vulnerabilities.sh（出荷物の既知の脆弱性の確認。終了コード 0・1・2。--record で docs/vulnerabilities.md へ追記）、vulnerability_report.py（集めた出力を記録にまとめる。取り下げ版の PyPI への問い合わせ・AI モデルの定義の検査も持つ）、check_release_age.py（ロックファイルに入った版の公開日の確認）。テストは backend/test/operations_tools/
 ├── tools/summarize_processing_log.py # 処理ログ（docker logs の出力）から、会議ごとの字幕の遅れ・最初の字幕までの時間・メモリを Markdown の表で集計する（標準ライブラリだけ。区間の規則は適用しない）。テストは backend/test/measurement_tools/
 ├── config/                   # tuning.toml（調整値の仮置き）、models.toml（3 つの AI モデルの定義）、translation_alternatives.md（翻訳モデルの代わりの候補）
-├── docs/                     # errors.md（エラーの扱い・コード一覧）、notices.md（画面の部品の使い方）、models.md（入手・変換）、interpreter.md（通訳ワーカー・測定値）、generation.md（生成ワーカー・測定値）、meetings.md（会議の開始と終了・通知・実機での確認）、events.md（通知の受信と再接続）、record-screen.md（「会議の記録」の画面と確認）、live-screen.md（「会議中」の画面と確認）、prepare-screen.md（「会議の準備」の画面と確認）、list-screen.md（「会議の一覧」の画面・ディスクの空きの警告と確認）、jobs.md（作成ジョブ管理部）、measurement.md（処理ログの測定項目と集計コマンド）、measure-early.md（利用者が実機で先行測定する手順書）、operations.md（起動の順序・自動の再起動・復旧にかかる時間の測定・止まった会議の確認）
+├── docs/                     # errors.md（エラーの扱い・コード一覧）、notices.md（画面の部品の使い方）、models.md（入手・変換）、interpreter.md（通訳ワーカー・測定値）、generation.md（生成ワーカー・測定値）、meetings.md（会議の開始と終了・通知・実機での確認）、events.md（通知の受信と再接続）、record-screen.md（「会議の記録」の画面と確認）、live-screen.md（「会議中」の画面と確認）、prepare-screen.md（「会議の準備」の画面と確認）、list-screen.md（「会議の一覧」の画面・ディスクの空きの警告と確認）、jobs.md（作成ジョブ管理部）、measurement.md（処理ログの測定項目と集計コマンド）、measure-early.md（利用者が実機で先行測定する手順書）、operations.md（導入・更新・前の版へ戻す手順、起動の順序・自動の再起動・復旧にかかる時間の測定・止まった会議の確認・ログの上限・版の固定と脆弱性の確認）、vulnerabilities.md（既知の脆弱性の確認の記録。対応の列を埋める）
 ```
 
 ## ビルド・起動方法
 - `output_system/` で `docker compose build` → `docker compose up -d`。`docker compose ps` が healthy ならよい
+- 更新のときのビルド: `docker compose build --pull --build-arg APT_REFRESH="$(date +%s)"`（`--pull` だけでは、土台のダイジェストが同じとき apt の層が使い回され、セキュリティの更新が入らない。`Dockerfile` の `runtime` 段の `apt-get upgrade` と `APT_REFRESH` が取り込む）。更新の全手順は `docs/operations.md`
 - 開発用コンテナから開く URL: `http://toshiakimamada-blip-mmd-output-system:3001`（`localhost` は使わない）
 - テスト: `backend/` で `uv sync --locked && uv run pytest`、`frontend/` で `npm ci && npm test`。`npm ci` と `npm install` は Node 24 / npm 11.10 以上が要る。開発用コンテナ（Node 22 / npm 10）では `../tools/with-pinned-node.sh npm ci` のように付けて実行する
 - 出荷するコンテナの WebSocket の確認: `docker compose up -d --build` のあと、`backend/` で `MMD_CONTAINER_URL=http://toshiakimamada-blip-mmd-output-system:3001 uv run pytest test/container --no-cov`
@@ -197,6 +201,13 @@ output_system/
 - 画面の `StartupGate`（`main.tsx` が `RouterProvider` を包む）: 開いたとき `GET /api/health` を 1 回呼び、`SYSTEM_STARTUP_FAILED` なら画面全体のエラー。調べ終わるまで画面を出さない。つながらない・ほかのエラーは通常の画面（つながらないことの表示は枠が受け持つ）。API の応答でも切り替える（`requestJson` がウィンドウへイベントを送る）。表示中は 5 秒ごとに動作の確認を呼び直し、200 で画面を読み込み直す（更新された版の画面になるため）
 - 開始できない状態の `/api/health` は 503 のため、コンテナは約 1.5 分で `unhealthy` になる（再起動はしない）。導入と更新を担う AI は、`docker compose ps` と `docker logs | grep SYSTEM_STARTUP_FAILED` で気づける
 
+- ログの上限は `docker-compose.yml` の `logging`（json-file、`max-size: "10m"`・`max-file: "5"`）。Docker の `10m` は 10 進数（1,000,000 バイト単位）。確実に残る量は (5 − 1) × 10MB。測定 1 回分（2 時間の会議）の見積もり 約 1.34MB の約 30 倍。見積もりは `backend/test/deployment/test_log_limit.py` が、アプリの実際のログ出力で求め、上限が足りなくなると落ちる。根拠と実測は `docs/operations.md`「ログの上限」。コンテナを入れ替えると、古いコンテナのログは消える
+- 前の版へ戻すときの判断は、更新の前に控えた構造の版（`inspect` の `records.user_version`）と、更新後の値の比べ方で行う（開始できない状態か → `failure_kind` → 構造の版が同じか → 更新前の控えがあるか）。前の版のイメージは、更新の前に `$IMAGE:before-update` のタグで残す（更新ごとに 1 回だけ。やり直しで付け直すと新しい版で上書きする）。戻すときは `docker compose up -d --no-build`（付けないと、前のイメージが無いときに新しいソースを黙ってビルドする）
+- 控えへ戻す操作は、会議の記録を失うため、利用者の了承を得た件数（`--approved-lost-count`）がいまの件数と一致するときだけ進む（`tools/update_backup.py restore`）。「変わった会議」は、控えにもある列だけで比べる。構造の更新が値の表し方を変えると、件数は多めに出る
+- 既知の脆弱性の確認は、出荷物（イメージに入る Python の 3 グループ・画面の本番の依存・apt のセキュリティの更新・取り下げられた版）だけを終了コードに数える。確認できなかったとき（ネットワーク・道具の失敗）は終了コード 2 で、「指摘なし」にしない。`uv.lock` は取り下げ（yanked）の印を持たないため、PyPI へ 1 つずつ聞く。`uv lock --check` と `uv lock` は、版が決まっているときは警告を出さない
+- 使い続ける脆弱性は、diskcache（CVE-2025-69872。修正版なし。アプリは llama-cpp-python のディスクのキャッシュを使わない）。見直す時機は、修正版が出たとき
+- `uv.lock` は、手元の uv（0.13 系。`revision = 5`）で書く。Dockerfile の uv（0.12.21）で書き直すと `revision = 3` になり、`default-groups` の行も消える。Dockerfile の uv は、`revision = 5` のロックファイルを読める（ビルドで確かめた）
+
 ## はまりポイント
 - `.gitignore` の `tools/`（gaido 管理）が `output_system/tools/` にも当たる。`!/output_system/tools/` で打ち消している
 - 環境変数 `COMPOSE_PROJECT_NAME` が設定済みのため、compose の `name:` は効かない。ボリュームは `name:` で固定名にしている
@@ -305,6 +316,11 @@ output_system/
 - `describe_origin` は、アプリのモジュールで最も奥の場所を選ぶ。経路の外で必ず通るミドルウェアを、想定外の例外の変換の内側に置くと、エラーログの発生場所がそのミドルウェアになる（`test_errors.py` が落ちて気づいた）
 - Vitest の `MeetingRecordCopy.test.tsx`「約 1,500 件」は、全体を `--coverage` 付きで流すと 5 秒の時間切れになることがある（単独では通る）
 
+- 開発用コンテナで、`find /` や `find /workspace` を実行しない。Box Drive などの重いマウントを読み、10 分以上かかって、アプリのコンテナを含む全体を遅くする（探す場所を絞る）。`pkill -f <文字列>` は、自分のコマンドの行にも当たる（Bash ツールの shell が落ちる）。待つときの `until ! pgrep -f "<自分の文字列>"` も、自分に当たって終わらない
+- 開発用コンテナが再起動すると、`/tmp` と `~/.cache` が消える（複製した記録の置き場、`with-pinned-node.sh` の Node.js のキャッシュ）。確認の前に取る記録の複製は、`/workspace` の下（リポジトリの外）に置く
+- `docker compose run -d` に `python3 -`（標準入力から読む）を使うと、標準入力が無いまま待ち続ける。標準入力から読ませるときは、`-d` を付けずに `-T` と `<` で渡す。`-d` では `python3 -c "$(cat <ファイル>)"` にする
+- 試験用の「新しい版」は、出荷するイメージの上に層を 1 つ足したイメージ（`docker compose -f <一時のファイル> build`）で作り、`$IMAGE:latest` に付けて `docker compose up -d` する（出荷物に版 2 の移行が無いため）。手順は `docs/operations.md`「更新と戻しを試した結果」
+
 ## 実装済み機能
 - PBI #2: コンテナの起動、共通の枠と 4 画面の骨組み、`GET /api/health`、配信部、名前付きボリューム 2 つ、自動再起動
 - PBI #7: 設定の読み込み（環境変数と調整値）、3 種類のログ（標準出力・許可リスト）、共通のエラーの形（サーバーと画面）、お知らせ帯・7 つのエラー表示パターン・確認の表示の部品、対応していないブラウザーの案内
@@ -335,3 +351,4 @@ output_system/
 - Issue #191: 「会議中」の画面が、会議の中断に気づいて「会議の記録」へ移る（`useMeetingInterruption`）。契機は `error.occurred`（`SYSTEM_INTERPRETER_UNAVAILABLE`）、`meeting.state_changed`（中断）、通知のつなぎ直しのときの会議の記録の読み直し、接続が閉じたあとの取り込みのやり直し（`AudioConnectionClosedError`）。理由が届かないときのお知らせは、画面が決めるコード `MEETING_CONNECTION_LOST`。アプリサーバーは、起動し直せないときのエラーを、状態の変化より先に送る。出荷するコンテナで、通訳ワーカーを繰り返し強制終了して確かめた（`docs/live-screen.md`「会議の中断の確認」）。アプリが止まったあとの中断は、起動時の復旧（Issue #135）のあとに、出荷するコンテナで確かめた（`docs/operations.md`）
 - PBI #135: アプリが止まっても、途中だった会議が正しい状態に直る。起動のたびに、通訳中の会議が中断（終了日時 = 最後の字幕の話された時刻。字幕が無ければ開始日時）に、要約作成中の会議が要約失敗（`SUMMARY_INTERRUPTED`。前の要約は残る）に直り、件数が処理ログ `startup_recovery` に出る。起動の順序が、記録データベースの確認と更新 → 途中だった会議の復旧 → AI モデルの確認と入手の開始になる（前の段の失敗で後ろを行わない）。自動の再起動（`restart: unless-stopped`）を、出荷するコンテナで確かめた（強制終了から画面を開けるまで 0.9〜1.5 秒、14 回）。開いていた「会議中」の画面が、再起動のあと中断に気づいて「会議の記録」へ移ることを確かめた（`docs/operations.md`）。記録データベースの構造の更新前の控えと「開始できない状態」は含まない（PBI 7.2）
 - PBI #139: 記録データベースの構造を安全に更新できる。起動時に版を比べ（同じ・空・古い・新しい）、古ければ更新前の控え（`records.before-update.sqlite3`、1 世代）を残してから、未適用の移行をまとめて 1 回の確定で当てる（途中で失敗したら、すべて取り消す）。控えを残せない・移行の失敗・版が新しい・開けないときは、記録を書き換えずに「開始できない状態」（接続制限部と配信部だけが動く。画面のファイル以外は 503 `SYSTEM_STARTUP_FAILED`、WebSocket は閉じる。ワーカー・作成ジョブ管理部・復旧・モデル管理部は動かない）。画面は画面全体にエラーを表示し、通常の状態で起動し直すと自動で読み込み直す。記録の削除は控えから先に消す。使い方・確かめた結果は `output_system/docs/records-update.md`
+- PBI #145: 導入・更新・前の版へ戻す・版の固定・ログの容量の手順がそろう。ログに容量の上限（1 ファイル 10MB・5 ファイル）を設定し、測定 1 回分の見積もりと実測を文書にした。`docs/operations.md` に、導入・更新（会議をしていない間に行う）・更新後の確認・前の版へ戻す 4 つの場面の手順を書き、控えへ戻す操作（失われる会議の件数を数え、利用者の了承を得て、先に利用者がテキストファイルで取り出してから戻す）を、道具 `tools/update_backup.py` にした。出荷するコンテナで、構造を変えない更新・構造の更新に成功→控えへ戻す・構造の更新に失敗の 3 場面を試した。部品と AI モデルの版の固定を自動テストで確かめ、脆弱性の確認スクリプト（`scripts/check-vulnerabilities.sh`）と記録（`docs/vulnerabilities.md`）を作った。見つけた指摘のうち、Python の 2 部品（opentelemetry-api・setuptools）と取り下げられた av、画面の開発用の 10 件、イメージの apt の 4 件を直し、diskcache だけを理由つきで使い続ける。`Dockerfile` に apt の更新を取り込む指定（`APT_REFRESH`）を足した
