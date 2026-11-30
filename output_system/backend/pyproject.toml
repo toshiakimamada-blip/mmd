@@ -46,6 +46,9 @@ interpreter = [
 generation = [
     "llama-cpp-python>=0.3.36",
 ]
+audit = [
+    "pip-audit>=2.10.1",
+]
 
 [tool.uv]
 # アプリとして動かすだけで、ライブラリとしては配布しない。
