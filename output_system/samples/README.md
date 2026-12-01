@@ -7,6 +7,7 @@
 | `nasa-podcast-ep180-excerpt.wav` | 見本の音声。NASA のポッドキャストの一部（6 分 2 秒） |
 | `convert_sample.py` | 元の音声から見本を切り出して、16kHz・モノラルの WAV にする変換の手順 |
 | `make_long_audio.py` | 見本をつないで、2 時間分などの長い音声を作る |
+| `nasa-podcast-ep180-excerpt.subtitles.jsonl` | 見本の音声から、通訳エンジンが作った字幕 116 件（英語の原文・日本語訳・段ごとの時間）。実時間で流した測定の出力そのもの。生成エンジンの測定の入力になる |
 
 ## 見本の音声
 
