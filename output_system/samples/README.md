@@ -7,6 +7,7 @@
 | `nasa-podcast-ep180-excerpt.wav` | 見本の音声。NASA のポッドキャストの一部（6 分 2 秒） |
 | `convert_sample.py` | 元の音声から見本を切り出して、16kHz・モノラルの WAV にする変換の手順 |
 | `make_long_audio.py` | 見本をつないで、2 時間分などの長い音声を作る |
+| `make_long_subtitles.py` | 見本の字幕をくり返して、2 時間分などの長い字幕を作る |
 | `nasa-podcast-ep180-excerpt.subtitles.jsonl` | 見本の音声から、通訳エンジンが作った字幕 116 件（英語の原文・日本語訳・段ごとの時間）。実時間で流した測定の出力そのもの。生成エンジンの測定の入力になる |
 
 ## 見本の音声
@@ -84,7 +85,7 @@ sha256sum ../samples/nasa-podcast-ep180-excerpt.wav
 
 開始位置と長さは、話の切れ目（0.4 秒以上の無音）に合わせて決めました。音量の調整・雑音の除去・圧縮はしていません。
 
-## 2 時間分の音声
+## 2 時間分の音声と字幕
 
 2 時間分のファイルは大きい（音声は約 220MB）ため、リポジトリには入れません。次の道具で作ります。
 
@@ -92,7 +93,15 @@ sha256sum ../samples/nasa-podcast-ep180-excerpt.wav
 # 2 時間分の音声。見本を 20 回つなぐ（7,263 秒）。標準ライブラリだけで動く
 python3 -I output_system/samples/make_long_audio.py \
   output_system/samples/nasa-podcast-ep180-excerpt.wav /tmp/long-7200s.wav --seconds 7200
+
+# 2 時間分の字幕。見本の字幕（116 件）をくり返す。2,320 件で、見本の音声を 20 回つないだ長さ（約 7,269 秒）
+python3 -I output_system/samples/make_long_subtitles.py \
+  output_system/samples/nasa-podcast-ep180-excerpt.subtitles.jsonl /tmp/long-2320.jsonl --lines 2320
 ```
+
+見本の字幕は、1 件が約 39 文字、1 件あたり約 3.1 秒の発言です（連続して話す会話のため）。2 時間分は、約 2,300 件、約 9 万文字になります。基本設計書が見積もる「約 1,500 件」（1 件 4.8 秒）より、件数も文字数も多い量です。`--lines 1500` を渡せば、1,500 件の字幕も作れます。
+
+字幕をくり返した 2 時間分は、内容がくり返しのため、要約の質の判断には使いません。作成時間とメモリを測るための入力です。
 
 どちらも、書き出し先にファイルがあるときは、`--force` を付けないと上書きしません。測定の使い方は、`../docs/measurement.md` の「測定ハーネス」にあります。
 

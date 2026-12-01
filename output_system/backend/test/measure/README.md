@@ -95,3 +95,49 @@ uv run python test/measure/measure_interpreter.py \
 - 保存と通知（配分 0.5 秒）は、含まれません。アプリサーバーを通さないためです。表にも、そう書きます
 - 最速では、音声を実時間より速く送るため、遅れと区切りは目標と比べません。代わりに、処理の速さ（音声の長さ ÷ 処理にかかった時間）を出します
 - 外へ通信できない状態でも動くことを確かめるには、コマンドの先頭に `unshare -n` を付けます
+
+## 生成エンジンの測定（measure_generation.py）
+
+字幕のファイル（JSON 行。通訳エンジンの測定の出力をそのまま渡せる）から、要約と質問を作らせて、時間とメモリを測ります。`backend/` で実行します。
+
+```bash
+# 見本の字幕（116 件）で、質問・要約・要約ありの質問を測る（約 5 分）
+uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl \
+    --report-out /tmp/generation-report.md
+
+# 2 時間分の字幕でも測る。見本の字幕を、くり返して作る（要約が約 30 分かかる）
+python3 -I ../samples/make_long_subtitles.py \
+    ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl /tmp/long-subtitles.jsonl --lines 1500
+uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl \
+    --long-subtitles /tmp/long-subtitles.jsonl
+
+# ブロックの大きさ（調整値 generation_input_max_chars）を変えて、時間を比べる
+uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl --block-chars 2000,4000,8000
+```
+
+| 引数 | 意味 |
+|---|---|
+| `--subtitles` | 字幕のファイル。省略すると、`test/meeting_subtitles.py` の英語の会議（実際の会議の記録ではない）の約 100 行 |
+| `--long-subtitles` | 長い会議の字幕。要約だけを、これでも測る |
+| `--long-lines N` | `--subtitles` の字幕を N 行になるまでくり返して、長い会議の字幕にする |
+| `--meeting` | 会議中の割り当て（スレッド数を減らし、nice 値を上げる）で動かす |
+| `--threads` `--nice` | スレッド数と nice 値を、調整値の代わりに指定する |
+| `--block-chars A,B,C` | ブロックの大きさを変えて測る。大きさごとに、ワーカーを起動し直し、最後に比べる表を出す |
+| `--questions-only` | 質問（会議中の場面）だけを測る |
+| `--meeting-minutes` | 会議の長さ（分）。省略すると、字幕の位置から求める（位置が無いときは、1 行 4.8 秒とみなす） |
+| `--report-out` `--json-out` | 報告（Markdown）と結果（JSON）の書き出し先 |
+
+出力は、次のとおりです。
+
+| 項目 | 内容 |
+|---|---|
+| 起動 | ワーカーの起動から準備完了まで。モデルの読み込みの時間を含む |
+| 質問 | 場面（会議中・会議後で要約あり）ごとの、入力の文字数・作成時間・起動を含む時間。**3 分（180 秒）と比べる**（モデルの読み込みを含める） |
+| 要約 | 字幕の行数と文字数、ブロックの大きさと数、ブロックごとの時間（中央値・95 パーセンタイル・最大）、統合の時間、合計。**会議の長さの 4 分の 1 と比べる**（起動を含む） |
+| メモリ | 生成ワーカーの常駐メモリの最大と、配分（利用時 4.5GB・自動テスト時 3.5GB）との比べ方 |
+| 文面 | 要約の 4 項目と、質問（英語と日本語）。質の確認用 |
+
+要約の目標（会議の長さの 4 分の 1）は、位置の情報がある字幕では、字幕の終わりの最大を会議の長さとして求めます。ブロックの大きさを変えると、要約を作り直します。同じ入力でも、文章生成の速さは、PC の状態で回ごとに大きく変わります。

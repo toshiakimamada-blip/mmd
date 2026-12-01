@@ -193,23 +193,48 @@ def decode_subtitle_line(line: str) -> SubtitleRecord | None:
         return None
 
 
-def english_lines(lines: Iterable[str]) -> list[str]:
-    """字幕のファイル（JSON 1 行 1 件）から、英語の原文だけを、並んだ順に取る。
+@dataclass(frozen=True, slots=True)
+class SubtitleFile:
+    """字幕のファイルの中身。"""
+
+    # 英語の原文。並んだ順。
+    english: list[str]
+    # 会議の長さ（秒）。すべての字幕が位置の情報（start_seconds・audio_seconds）を持つとき、
+    # 字幕の終わりの最大。持たない字幕が 1 件でもあるときは None。
+    last_end_seconds: float | None
+
+
+def read_subtitle_file(lines: Iterable[str]) -> SubtitleFile:
+    """字幕のファイル（JSON 1 行 1 件）から、英語の原文と、会議の長さを読む。
 
     通訳エンジンの測定の出力（表と字幕の行が混ざったもの）も、時間を持たない最小の行
     （`{"english": "..."}`）も読める。JSON でない行・原文が空の行は読み飛ばす。
     """
-    result: list[str] = []
+    english: list[str] = []
+    ends: list[float] = []
+    missing = False
     for line in lines:
         try:
             body = json.loads(line)
         except ValueError:
             continue
-        if isinstance(body, dict) and isinstance(body.get("english"), str):
-            text = body["english"].strip()
-            if text:
-                result.append(text)
-    return result
+        if not isinstance(body, dict) or not isinstance(body.get("english"), str):
+            continue
+        text = body["english"].strip()
+        if not text:
+            continue
+        english.append(text)
+        start, length = body.get("start_seconds"), body.get("audio_seconds")
+        if isinstance(start, int | float) and isinstance(length, int | float):
+            ends.append(float(start) + float(length))
+        else:
+            missing = True
+    return SubtitleFile(english, None if missing or not ends else max(ends))
+
+
+def english_lines(lines: Iterable[str]) -> list[str]:
+    """字幕のファイルから、英語の原文だけを、並んだ順に取る。"""
+    return read_subtitle_file(lines).english
 
 
 # --- 段ごとの集計 --------------------------------------------------------------------
@@ -593,3 +618,248 @@ def render_interpreter_report(summary: InterpreterRunSummary) -> str:
         "- 開発環境の値は参考値です。",
     ]
     return "\n".join(lines) + "\n"
+
+
+# --- 生成エンジンの測定の報告 ---------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryMeasurement:
+    """要約の作成 1 回の測定。時間の単位は秒。"""
+
+    line_count: int
+    char_count: int
+    # ブロックの大きさ（文字数）。調整値 generation_input_max_chars。
+    block_chars: int
+    block_count: int
+    total_seconds: float
+    # ブロックごとの中間メモの作成時間。1 ブロックは直接要約するため、空。
+    block_seconds: tuple[float, ...]
+    # 中間メモを統合して要約にした時間。1 ブロックのときは None。
+    merge_seconds: float | None
+    # 会議の長さ（秒）と、それが推定かどうか。
+    meeting_seconds: float
+    meeting_seconds_estimated: bool
+    # 要約の 4 項目。
+    overview: str
+    key_points: str
+    decisions: str
+    action_items: str
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionMeasurement:
+    """質問の作成 1 回の測定。"""
+
+    scene: str
+    input_chars: int
+    # 依頼から結果まで（秒）。
+    seconds: float
+    # 生成ワーカーの起動（モデルの読み込みを含む）の秒数。読み込み済みのワーカーで作ったとき None。
+    startup_seconds: float | None
+    # 質問（英語, 日本語）の組。
+    pairs: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryJudgement:
+    """要約の作成時間と、会議の長さの 1/4 の比べ方。"""
+
+    seconds_with_startup: float
+    target_seconds: float
+    within: bool
+    ratio_of_meeting: float
+
+
+def summary_judgement(measurement: SummaryMeasurement, startup_seconds: float) -> SummaryJudgement:
+    """要約の作成時間（起動を含む）を、会議の長さの 1/4 と比べる。ちょうど目標は、以内。"""
+    total = measurement.total_seconds + startup_seconds
+    target = summary_target_seconds(measurement.meeting_seconds)
+    ratio = total / measurement.meeting_seconds if measurement.meeting_seconds else 0.0
+    return SummaryJudgement(total, target, total <= target, ratio)
+
+
+def block_times_text(block_seconds: Sequence[float]) -> str:
+    """ブロックごとの時間を、小数 1 桁で並べる。7 つ以上は、先頭 6 つと最後の 3 つだけ。"""
+    if not block_seconds:
+        return NO_VALUE
+    values = [f"{seconds:.1f}" for seconds in block_seconds]
+    if len(values) > 9:
+        values = [*values[:6], "…", *values[-3:]]
+    return " / ".join(values)
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationRunSummary:
+    """生成エンジンの測定 1 回の結果。報告の元になる。"""
+
+    subtitle_source: str
+    cpu_text: str
+    # ワーカーの起動から準備完了まで（秒）と、そのうちモデルの読み込み。
+    startup_seconds: float
+    load_seconds: float
+    summaries: list[SummaryMeasurement]
+    questions: list[QuestionMeasurement]
+    memory: MemoryPeaks
+    network_attempts: int | None
+    settings_text: str
+
+
+def _verdict_text(within: bool) -> str:
+    return "目標以内" if within else "超えた"
+
+
+def render_generation_report(summary: GenerationRunSummary) -> str:
+    """生成エンジンの測定の結果を、Markdown の報告にする。"""
+    lines = [
+        "# 生成エンジンの測定結果",
+        "",
+        "開発環境の値は参考値です。目標に届いたかの判定は、実際に使う状態の測定で行います。",
+        "",
+        "## 条件",
+        "",
+        f"- 字幕: {summary.subtitle_source}",
+        f"- CPU の割り当て: {summary.cpu_text}",
+        f"- 起動: {summary.startup_seconds:.1f} 秒"
+        f"（モデルの読み込み {summary.load_seconds:.1f} 秒）",
+        f"- 調整値: {summary.settings_text}",
+        "",
+    ]
+    if summary.questions:
+        lines += [
+            "## 質問の作成時間（目標: 3 分 = 180 秒以内。モデルの読み込みを含む）",
+            "",
+        ]
+        rows = []
+        for question in summary.questions:
+            with_startup = (
+                None
+                if question.startup_seconds is None
+                else question.seconds + question.startup_seconds
+            )
+            judged = question.seconds if with_startup is None else with_startup
+            rows.append(
+                [
+                    question.scene,
+                    str(question.input_chars),
+                    f"{question.seconds:.1f}",
+                    NO_VALUE if with_startup is None else f"{with_startup:.1f}",
+                    _verdict_text(question_within_target(judged)),
+                ]
+            )
+        lines += table(
+            ["場面", "入力の文字数", "作成時間（秒）", "起動を含む時間（秒）", "判定"], rows
+        )
+        lines.append("")
+    for measurement in summary.summaries:
+        judgement = summary_judgement(measurement, summary.startup_seconds)
+        block = spread(list(measurement.block_seconds))
+        how = (
+            "字幕の位置から求めた"
+            if not measurement.meeting_seconds_estimated
+            else (f"字幕 1 行を {SECONDS_PER_LINE} 秒とみなした推定")
+        )
+        lines += [
+            f"## 要約の作成時間（字幕 {measurement.line_count} 行・{measurement.char_count} 文字）",
+            "",
+            f"- ブロックの大きさ: {measurement.block_chars} 文字",
+            f"- ブロック数: {measurement.block_count}"
+            + (
+                ""
+                if measurement.block_seconds
+                else "（1 ブロックは、中間メモを作らず直接要約する）"
+            ),
+            f"- ブロックごとの時間（秒）: {block_times_text(measurement.block_seconds)}",
+        ]
+        if block is not None:
+            lines.append(
+                f"- ブロック 1 つあたり: 中央値 {block.median:.2f} 秒、"
+                f"95 パーセンタイル {block.p95:.2f} 秒、最大 {block.maximum:.2f} 秒"
+            )
+        lines += [
+            f"- 統合: {seconds_cell(measurement.merge_seconds)} 秒",
+            f"- 作成時間の合計: {measurement.total_seconds:.1f} 秒"
+            f"（起動を含めて {judgement.seconds_with_startup:.1f} 秒）",
+            f"- 会議の長さ: {measurement.meeting_seconds:.0f} 秒（{how}）。"
+            f"目標（4 分の 1）: {judgement.target_seconds:.0f} 秒",
+            f"- 判定: {_verdict_text(judgement.within)}"
+            f"（会議の長さの {judgement.ratio_of_meeting:.3f} 倍）",
+            "",
+        ]
+    lines += ["## メモリ", ""]
+    lines += memory_lines(summary.memory)
+    lines += [
+        "",
+        f"- 生成ワーカーの常駐メモリの最大: {megabytes_cell(summary.memory.generation_mb)} MB",
+        f"- PC 全体の使えるメモリの最小: {megabytes_cell(summary.memory.min_available_mb)} MB",
+    ]
+    if summary.network_attempts is not None:
+        lines.append(
+            f"- 外へ通信しようとした回数（ワーカーが数えた値）: {summary.network_attempts}"
+        )
+    lines += ["", "## 出力の文面（質の確認用）", ""]
+    for measurement in summary.summaries:
+        lines += [
+            f"### 要約（字幕 {measurement.line_count} 行）",
+            "",
+            f"【全体の概要】{measurement.overview}",
+            "",
+            "【話題ごとの要点】",
+            *[f"- {item}" for item in measurement.key_points.splitlines()],
+            "",
+            "【決定事項】",
+            *[f"- {item}" for item in measurement.decisions.splitlines()],
+            "",
+            "【宿題】",
+            *[f"- {item}" for item in measurement.action_items.splitlines()],
+            "",
+        ]
+    for question in summary.questions:
+        lines += [f"### 質問（{question.scene}）", ""]
+        for number, (english, japanese) in enumerate(question.pairs, start=1):
+            lines += [f"{number}. {english}", f"   {japanese}"]
+        lines.append("")
+    lines += [
+        "## 注意",
+        "",
+        "- 開発環境の値は参考値です。",
+        "- 会議の長さが推定のときは、字幕に位置の情報が無いため、1 行 4.8 秒とみなしています。",
+        "- 文章生成の速さは、CPU とメモリの空きに強く左右されます。"
+        "同じ条件でも、回によって違います。",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_block_comparison(
+    results: Sequence[SummaryMeasurement], *, startup_seconds: float
+) -> list[str]:
+    """ブロックの大きさ（調整値）を変えた要約の結果を、大きさの小さい順に並べる。"""
+    rows = []
+    for measurement in sorted(results, key=lambda item: item.block_chars):
+        block = spread(list(measurement.block_seconds))
+        judgement = summary_judgement(measurement, startup_seconds)
+        rows.append(
+            [
+                f"{measurement.block_chars} 文字",
+                str(measurement.block_count),
+                seconds_cell(None if block is None else block.median),
+                seconds_cell(measurement.merge_seconds),
+                f"{measurement.total_seconds:.1f}",
+                f"{judgement.seconds_with_startup:.1f}",
+                f"{judgement.target_seconds:.0f}",
+                _verdict_text(judgement.within),
+            ]
+        )
+    return table(
+        [
+            "ブロックの大きさ",
+            "ブロック数",
+            "ブロック 1 つあたりの中央値（秒）",
+            "統合（秒）",
+            "合計（秒）",
+            "起動を含む（秒）",
+            "目標（秒）",
+            "判定",
+        ],
+        rows,
+    )
