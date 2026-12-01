@@ -173,5 +173,5 @@ docker logs <コンテナ名> 2>&1 | grep SYSTEM_STARTUP_FAILED
 | `backend/test/meeting_interpreter/test_app_delete_with_backup.py` | 控えを持つアプリで、HTTP で削除して、控えからも消えること。渡し忘れで落ちること |
 | `backend/test/meeting_interpreter/test_startup_blocked.py` | 開始できない状態（4 つの原因）の応答・接続制限・ワーカー無し・記録を書き換えない・ログ 1 回 |
 | `backend/test/meeting_interpreter/test_startup.py` | 起動の順序。記録データベースの失敗の合図（原因の種類）。復旧の失敗は合図にしないこと |
-| `backend/test/operations_tools/test_update_backup_tool.py` | 控えへ戻す道具（`tools/update_backup.py`）。更新の直後は 0 件。作られた会議と変わった会議（控えに無い表の行・字幕の追加）を数えること。削除した会議・控えに無い列を数えないこと。書き換えないこと・会議の内容を出さないこと。了承した件数との不一致・控えが無い・壊れた控え・版の逆転で止まること。戻したあとに前の版が開けること |
+| `backend/test/operations_tools/test_update_backup_tool.py` | 控えへ戻す道具（`tools/update_backup.py`）。更新の直後は 0 件。作られた会議と変わった会議（控えに無い表の行・字幕の追加）を数えること。削除した会議・控えに無い列を数えないこと。書き換えないこと・会議の内容を出さないこと。了承した件数との不一致・控えが無い・壊れた控え・版の逆転で止まること。戻したあとに前の版が開けること。戻す前に記録データベースを排他で握ること（使われていれば止まる・置き換えが終わるまで握る・複製を残さない）、空き容量、パスの特殊文字、前の版の構造の版との比較（場面 1 または 2・3・4）、確定の途中で止まった `-journal` の `recover` |
 | `frontend/test/system/StartupGate.test.tsx` | 画面全体の表示。API の応答での切り替え。表示を残すこと。通常の状態へ戻ったときの読み込み直し |

@@ -17,7 +17,7 @@ docker logs toshiakimamada-blip-mmd-output-system 2>&1 | python3 -I tools/summar
 
 | 道具 | 用途 |
 |---|---|
-| `update_backup.py` | 更新前の控え（`records.before-update.sqlite3`）と記録データベースの状態を調べ、控えへ戻すと失われる会議を数え（`inspect`）、利用者が了承した件数のときだけ控えを記録データベースへ戻します（`restore`）。標準ライブラリだけで動き、コンテナの Python で実行します。使い方と手順は、`../docs/operations.md` の「前の版へ戻す」にあります |
+| `update_backup.py` | 更新前の控え（`records.before-update.sqlite3`）と記録データベースの状態を調べ（`inspect`。`--previous-version` で、前の版のイメージが知る構造の版と比べ、戻す場面も出す）、控えへ戻すと失われる会議を数え、利用者が了承した件数のときだけ、記録データベースを排他で握って控えを戻します（`restore`）。確定の途中で止まった `-journal` は、`recover` で元へ戻します。標準ライブラリだけで動き、コンテナの Python で実行します。使い方と手順は、`../docs/operations.md` の「前の版へ戻す」にあります |
 
 ```bash
 # output_system/ で実行する。restore の前に、アプリのコンテナを止めておく
