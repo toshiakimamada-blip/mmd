@@ -863,3 +863,302 @@ def render_block_comparison(
         ],
         rows,
     )
+
+
+# --- 通訳と生成を同時に動かした測定の報告 -----------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionTimeline:
+    """質問の作成の時刻。音声を送り始めた時点（会議の開始）からの秒数。"""
+
+    # 質問を依頼した時刻（生成ワーカーの起動を始めた時刻）。
+    requested_at: float
+    # 生成ワーカーの準備完了（モデルの読み込みが済んだ）時刻。
+    ready_at: float
+    # 質問ができた時刻。
+    finished_at: float
+    # 生成ワーカーを止め終えた時刻。
+    stopped_at: float | None = None
+
+    @property
+    def startup_seconds(self) -> float:
+        return self.ready_at - self.requested_at
+
+    @property
+    def generation_seconds(self) -> float:
+        return self.finished_at - self.ready_at
+
+    @property
+    def total_seconds(self) -> float:
+        return self.finished_at - self.requested_at
+
+
+SCENARIO_QUESTION: Final = "question"
+SCENARIO_OTHER_SUMMARY: Final = "other_summary"
+
+_SCENARIO_TITLES: Final = {
+    SCENARIO_QUESTION: "会議中に質問を作る場面",
+    SCENARIO_OTHER_SUMMARY: "ほかの会議の要約が区切りまで動いている間に、会議を始める場面",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ConcurrentRunSummary:
+    """通訳と生成を同時に動かした測定 1 回の結果。時刻は、会議の開始（音声を送った時点）から。"""
+
+    scenario: str
+    audio_path: str
+    audio_seconds: float
+    records: list[SubtitleRecord]
+    # 質問を作った場面の時刻。作らなかったとき None。
+    question: QuestionTimeline | None
+    # ほかの会議の要約の場面: 会議の開始から、要約が区切りで止まるまで。止まらなかったとき None。
+    summary_interrupted_at: float | None
+    # ほかの会議の要約の場面: 会議の開始の何秒前から、要約が動いていたか。
+    summary_warmup_seconds: float | None
+    memory: MemoryPeaks
+    settings_text: str
+    # 会議中の、生成ワーカーのスレッド数と nice 値。
+    generation_threads: int
+    generation_nice: int
+    app_server_mb: float
+
+
+def _delay_row(name: str, records: Sequence[SubtitleRecord], start: float, end: float) -> list[str]:
+    """期間（受け取った時刻が [start, end)）の字幕の遅れの行。"""
+    period = [r for r in records if start <= r.arrived_seconds < end]
+    shown = spread([r.delay_seconds for r in period])
+    over = count_over([r.delay_seconds for r in period], DELAY_TARGET_SECONDS)
+    return [
+        name,
+        str(len(period)),
+        seconds_cell(None if shown is None else shown.median),
+        seconds_cell(None if shown is None else shown.p95),
+        seconds_cell(None if shown is None else shown.maximum),
+        str(over),
+    ]
+
+
+_DELAY_HEADER: Final = ["期間", "件数", "中央値", "95 パーセンタイル", "最大", "10 秒を超えた件数"]
+_TIMELINE_WINDOW: Final = 10.0
+
+
+def _timeline_rows(records: Sequence[SubtitleRecord], events: dict[float, str]) -> list[list[str]]:
+    """10 秒ごとの、字幕の件数・最大の遅れ・出来事。字幕も出来事も無い区間は出さない。"""
+    by_start = {row.start_seconds: row for row in delay_timeline(records, _TIMELINE_WINDOW)}
+    event_starts: dict[float, list[str]] = {}
+    for moment, name in events.items():
+        start = (moment // _TIMELINE_WINDOW) * _TIMELINE_WINDOW
+        event_starts.setdefault(start, []).append(name)
+    rows = []
+    for start in sorted(set(by_start) | set(event_starts)):
+        found = by_start.get(start)
+        rows.append(
+            [
+                f"{start:.0f}〜{start + _TIMELINE_WINDOW:.0f}",
+                "0" if found is None else str(found.count),
+                NO_VALUE if found is None else f"{found.max_delay_seconds:.2f}",
+                "、".join(event_starts.get(start, [])),
+            ]
+        )
+    return rows
+
+
+def render_concurrent_report(summary: ConcurrentRunSummary) -> str:
+    """通訳と生成を同時に動かした測定の結果を、Markdown の報告にする。"""
+    records = summary.records
+    question = summary.question
+    end = float("inf")
+    lines = [
+        f"# 通訳と生成を同時に動かした測定（{_SCENARIO_TITLES[summary.scenario]}）",
+        "",
+        "開発環境の値は参考値です。目標に届いたかの判定は、実際に使う状態の測定"
+        "（会議アプリと Edge が動く状態）で行います。",
+        "",
+        "## 条件",
+        "",
+        f"- 音声: {summary.audio_path}（{summary.audio_seconds:.1f} 秒）",
+        f"- 会議中の生成ワーカーの割り当て: {summary.generation_threads} スレッド、"
+        f"nice {summary.generation_nice}",
+        f"- 調整値: {summary.settings_text}",
+        f"- 字幕: {len(records)} 件",
+        "",
+    ]
+    events: dict[float, str] = {}
+    if question is not None:
+        within = question_within_target(question.total_seconds)
+        lines += [
+            "## 質問の作成時間（目標: 3 分 = 180 秒以内。モデルの読み込みを含む）",
+            "",
+            *table(
+                [
+                    "起動（依頼から準備完了まで、秒）",
+                    "生成（準備完了から結果まで、秒）",
+                    "合計（秒）",
+                    "目標（秒）",
+                    "判定",
+                ],
+                [
+                    [
+                        f"{question.startup_seconds:.1f}",
+                        f"{question.generation_seconds:.1f}",
+                        f"{question.total_seconds:.1f}",
+                        f"{QUESTION_TARGET_SECONDS:.0f}",
+                        _verdict_text(within),
+                    ]
+                ],
+            ),
+            "",
+            "## 字幕の遅れ（目標: 10 秒以内）",
+            "",
+            *table(
+                _DELAY_HEADER,
+                [
+                    _delay_row("質問の依頼の前", records, 0.0, question.requested_at),
+                    _delay_row(
+                        "依頼から完了まで", records, question.requested_at, question.finished_at
+                    ),
+                    _delay_row("完了のあと", records, question.finished_at, end),
+                ],
+            ),
+            "",
+        ]
+        back = recovery_seconds(records, question.finished_at)
+        lines.append(
+            "- 完了から、遅れが 10 秒以内の字幕が届くまで: "
+            + (
+                "戻らなかった（測定の終わりまで、10 秒以内の字幕が届かなかった）"
+                if back is None
+                else f"{back:.1f} 秒"
+            )
+        )
+        events = {
+            question.requested_at: "質問の依頼",
+            question.ready_at: "生成ワーカーの準備完了",
+            question.finished_at: "質問の完了",
+        }
+    else:
+        stopped = summary.summary_interrupted_at
+        lines += ["## 字幕の遅れ（目標: 10 秒以内）", ""]
+        if stopped is None:
+            lines += [*table(_DELAY_HEADER, [_delay_row("測定の全体", records, 0.0, end)]), ""]
+            lines.append("- 会議の開始から測定の終わりまで、要約は区切りで止まらなかった")
+        else:
+            lines += [
+                *table(
+                    _DELAY_HEADER,
+                    [
+                        _delay_row("要約が止まるまで", records, 0.0, stopped),
+                        _delay_row("要約が止まったあと", records, stopped, end),
+                    ],
+                ),
+                "",
+                f"- 会議の開始から、要約が区切りで止まるまで: {stopped:.1f} 秒",
+            ]
+            back = recovery_seconds(records, stopped)
+            lines.append(
+                "- 要約が止まってから、遅れが 10 秒以内の字幕が届くまで: "
+                + ("戻らなかった（測定の終わりまで）" if back is None else f"{back:.1f} 秒")
+            )
+            events = {0.0: "会議の開始", stopped: "要約が区切りで止まった"}
+        if summary.summary_warmup_seconds is not None:
+            lines.append(
+                f"- 要約は、会議の開始の {summary.summary_warmup_seconds:.1f} 秒前から"
+                "動いていました"
+            )
+    lines += [
+        "",
+        "## 字幕の遅れの推移（10 秒ごとの、字幕を受け取った時刻の区間）",
+        "",
+        *table(
+            ["区間（秒）", "件数", "最大の遅れ（秒）", "出来事"], _timeline_rows(records, events)
+        ),
+        "",
+        "## メモリ",
+        "",
+        *memory_lines(summary.memory),
+        "",
+        *table(
+            ["場面", "配分の合計（MB）", "測った合計（MB）", "余裕（MB）", "判定"],
+            [
+                [
+                    verdict.scenario,
+                    f"{verdict.allocation_mb:,.0f}",
+                    megabytes_cell(verdict.measured_mb),
+                    f"{verdict.margin_mb:,.1f}",
+                    "収まる" if verdict.fits else "**収まらない**",
+                ]
+                for verdict in memory_verdicts(
+                    summary.memory.workers_simultaneous_mb, summary.app_server_mb
+                )
+            ],
+        ),
+        "",
+        f"- 測った合計 = 通訳ワーカーと生成ワーカーの常駐メモリの合計の最大"
+        f"（{megabytes_cell(summary.memory.workers_simultaneous_mb)} MB）"
+        f" + アプリサーバー（既存の測定の値 {summary.app_server_mb:.1f} MB）。"
+        "自動テスト時は、開発用コンテナ（1.6GB）とテスト用ブラウザー（0.5GB）の配分を足す",
+        f"- 各ワーカーの最大の合計（同時とは限らない上限の見積もり）: "
+        f"{megabytes_cell(summary.memory.workers_peak_sum_mb)} MB",
+        f"- PC 全体の使えるメモリの最小: {megabytes_cell(summary.memory.min_available_mb)} MB",
+        "",
+        "## 注意",
+        "",
+        "- 会議開始時の待ち時間は含まれません。ハーネスは、通訳ワーカーのモデルの読み込みが"
+        "終わってから、"
+        "音声を送ります（アプリは、読み込みの間も音声をためます）。",
+        "- 保存と通知（0.5 秒）は含まれません。アプリサーバーを通さないためです。",
+        "- 開発環境の値は参考値です。"
+        "同じ条件でも、PC の状態によって、回ごとに大きく違うことがあります。",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _question_period(result: ConcurrentRunSummary) -> list[SubtitleRecord]:
+    """質問の依頼から完了までの間に受け取った字幕。質問を作らなかった測定では空。"""
+    question = result.question
+    if question is None:
+        return []
+    return [
+        r
+        for r in result.records
+        if question.requested_at <= r.arrived_seconds < question.finished_at
+    ]
+
+
+def render_allocation_comparison(results: Sequence[ConcurrentRunSummary]) -> list[str]:
+    """会議中の生成ワーカーの割り当て（スレッド数・nice 値）を変えた結果を、1 行ずつ並べる。"""
+    rows = []
+    for result in results:
+        question = result.question
+        during = [r.delay_seconds for r in _question_period(result)]
+        shown = spread(during)
+        if question is None:
+            total, over, back_text = NO_VALUE, NO_VALUE, NO_VALUE
+        else:
+            total = f"{question.total_seconds:.1f}"
+            over = str(count_over(during, DELAY_TARGET_SECONDS))
+            back = recovery_seconds(result.records, question.finished_at)
+            back_text = "戻らなかった" if back is None else f"{back:.1f}"
+        rows.append(
+            [
+                f"{result.generation_threads} スレッド、nice {result.generation_nice}",
+                total,
+                seconds_cell(None if shown is None else shown.maximum),
+                over,
+                back_text,
+                megabytes_cell(result.memory.workers_simultaneous_mb),
+            ]
+        )
+    return table(
+        [
+            "割り当て（会議中の生成ワーカー）",
+            "質問の作成時間の合計（秒）",
+            "依頼から完了まで 最大の遅れ（秒）",
+            "同 10 秒を超えた件数",
+            "完了から戻るまで（秒）",
+            "ワーカーの合計メモリ（MB）",
+        ],
+        rows,
+    )

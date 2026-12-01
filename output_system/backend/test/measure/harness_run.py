@@ -33,14 +33,17 @@ for _path in (_BACKEND / "src", _BACKEND / "test"):
 from harness_stats import (  # noqa: E402
     MemoryPeaks,
     MemorySample,
+    QuestionTimeline,
     SubtitleRecord,
     summarize_memory,
 )
 
 from meeting_interpreter.generation.client import GenerationClient  # noqa: E402
+from meeting_interpreter.generation.inputs import QuestionScene, build_question_input  # noqa: E402
 from meeting_interpreter.generation.locations import generation_model_path  # noqa: E402
 from meeting_interpreter.generation.protocol import (  # noqa: E402
     CpuMode,
+    Interrupted,
     Memo,
     Questions,
     Summary,
@@ -212,6 +215,7 @@ def stream_audio(
     *,
     speed: float | None,
     on_tick: Callable[[float], None] | None = None,
+    on_subtitle: Callable[[Subtitle], None] | None = None,
     deadline_seconds: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> StreamOutcome:
@@ -226,6 +230,8 @@ def stream_audio(
             None は最速（待たずに送る。処理が追いつかない場面を作れる）。
         on_tick: 0.5 秒分を送るたびに、原点からの秒数を渡して呼ぶ。別の測定を、決めた時刻に
             始めるために使う。
+        on_subtitle: 字幕を受け取るたびに、その字幕を渡して呼ぶ。質問の入力に、いまの字幕を
+            使うために使う（メインのスレッドから呼ぶ）。
         deadline_seconds: 音声を送り始めてから、停止完了を待つ上限（秒）。省略すると、
             実時間なら音声の長さ（÷ 速さ）+ 300 秒、最速なら音声の長さの 4 倍と 600 秒の大きいほう。
         clock: 時計（単調増加時計）。
@@ -249,6 +255,8 @@ def stream_audio(
             timeout = 0.0
             if isinstance(item, Subtitle):
                 arrivals.append((item, clock()))
+                if on_subtitle is not None:
+                    on_subtitle(item)
             elif isinstance(item, Backlog):
                 state["backlog"] = max(state["backlog"], item.pending_audio_seconds)
             elif isinstance(item, Stopped):
@@ -525,4 +533,268 @@ def settings_text(settings: object) -> str:
     return ", ".join(
         f"{item.name}={getattr(settings, item.name)}"
         for item in dataclasses.fields(settings)  # type: ignore[arg-type]
+    )
+
+
+# --- 通訳と生成を同時に動かす -----------------------------------------------------------
+
+SCENARIO_QUESTION: Final = "question"
+SCENARIO_OTHER_SUMMARY: Final = "other_summary"
+
+
+@dataclass(frozen=True, slots=True)
+class ConcurrentPlan:
+    """通訳と生成を同時に動かす測定の計画。"""
+
+    # SCENARIO_QUESTION（会議中に質問を作る）か、SCENARIO_OTHER_SUMMARY（ほかの会議の要約が
+    # 動いている間に、会議を始める）。
+    scenario: str
+    # 流す音声（16kHz・モノラル・16 ビットの PCM）と、流す速さ（1.0 は実時間、None は最速）。
+    audio: bytes
+    speed: float | None = 1.0
+    # 質問の場面: 音声を送り始めてから、何秒後に質問を依頼するか。
+    question_at_seconds: float = 60.0
+    # 質問の場面: 質問の入力の先頭に足す、会議のそれまでの字幕（長い会議の途中を真似る）。
+    seed_lines: tuple[str, ...] = ()
+    # 質問の入力の上限（文字数）。調整値 generation_input_max_chars。
+    question_max_chars: int = 4000
+    # ほかの会議の要約の場面: 要約のブロックと、会議の開始の何秒前から要約を動かしておくか。
+    summary_blocks: tuple[str, ...] = ()
+    summary_warmup_seconds: float = 20.0
+    # 質問・要約を待つ上限（秒）。
+    generation_timeout_seconds: float = 1800.0
+    # 音声を送り始めてから、通訳ワーカーの停止完了を待つ上限（秒）。省略すると、既定。
+    # 質問の作成中は字幕の処理が遅れ、音声を送り終えたあとも、たまった音声の処理が続くため、
+    # 実際の測定では、長めに指定する。
+    stream_deadline_seconds: float | None = None
+
+
+@dataclass(slots=True)
+class ConcurrentOutcome:
+    """通訳と生成を同時に動かした結果。時刻は、会議の開始（通訳ワーカーの起動を始めた時点）から。"""
+
+    records: list[SubtitleRecord]
+    stream: StreamOutcome
+    question: QuestionTimeline | None = None
+    question_pairs: tuple[tuple[str, str], ...] = ()
+    summary_interrupted_at: float | None = None
+    summary_warmup_seconds: float | None = None
+    # 会議の開始から、音声を送り始めるまで（通訳ワーカーの起動の時間）。
+    interpreter_startup_seconds: float = 0.0
+    interpreter_load_seconds: float = 0.0
+    generation_load_seconds: float = 0.0
+    # 測定の途中の失敗（質問が時間内に終わらなかったなど）。空なら、最後まで終わった。
+    errors: list[str] = field(default_factory=list)
+
+
+def run_concurrent(
+    plan: ConcurrentPlan,
+    *,
+    interpreter: InterpreterClient,
+    interpreter_start: InterpreterStart,
+    make_generation_client: Callable[[], GenerationClient],
+    generation_start: GenerationStart,
+    clock: Callable[[], float] = time.monotonic,
+) -> ConcurrentOutcome:
+    """通訳ワーカーに音声を流しながら、同じ時間に、生成ワーカーで質問か要約を動かす。
+
+    質問の場面: 音声を送り始めて question_at_seconds 秒後に、生成ワーカーを会議中の割り当てで
+    起動し（モデルの読み込みを含む）、いまの字幕（と seed_lines）から質問を作らせる。質問ができたら
+    ワーカーを止める（作成ジョブ管理部と同じ）。音声は、質問が終わるまで流し続ける必要はない。
+    音声が終わっても質問が終わらなければ、終わるまで待つ（そのあとの字幕の遅れは測れない）。
+
+    ほかの会議の要約の場面: 先に生成ワーカーを通常の割り当てで起動し、要約を依頼して、
+    summary_warmup_seconds 秒たってから（ブロックの途中で）会議を始める。会議の開始と同時に、
+    割り当てを会議中へ切り替え、要約に区切りで止まるよう求める（作成ジョブ管理部と同じ）。
+    止まったら、ワーカーを止める。
+
+    Args:
+        plan: 測定の計画。
+        interpreter: 通訳ワーカーのクライアント（まだ起動していないもの）。
+        interpreter_start: 通訳ワーカーの開始のメッセージ。
+        make_generation_client: 生成ワーカーのクライアントを作る関数。
+        generation_start: 生成ワーカーの開始のメッセージ（会議中の割り当て）。ほかの会議の要約の
+            場面の最初の起動は、同じ設定で、割り当てだけを通常にして行う。
+
+    Raises:
+        HarnessError: 要約が、止まる前に終わったとき（場面を作れない）。ワーカーの起動の失敗。
+    """
+    if plan.scenario not in (SCENARIO_QUESTION, SCENARIO_OTHER_SUMMARY):
+        raise ValueError(f"知らない場面です: {plan.scenario}")
+    errors: list[str] = []
+    live_lines: list[str] = []
+    lines_lock = threading.Lock()
+    state: dict[str, object] = {}
+    cleanup: list[Callable[[], None]] = []
+
+    # --- ほかの会議の要約の場面: 会議の前から、要約を動かしておく -------------------------
+    summary_since = 0
+    summary_log: EventLog | None = None
+    summary_client: GenerationClient | None = None
+    summary_ready_seconds = 0.0
+    if plan.scenario == SCENARIO_OTHER_SUMMARY:
+        if not plan.summary_blocks:
+            raise ValueError("ほかの会議の要約の場面には、要約のブロックが要ります")
+        summary_client = make_generation_client()
+        normal_start = dataclasses.replace(generation_start, cpu_mode=CpuMode.NORMAL)
+        ready = summary_client.start(normal_start, timeout_seconds=START_TIMEOUT_SECONDS)
+        summary_ready_seconds = ready.load_seconds
+        summary_log = EventLog(summary_client, clock=clock)
+        summary_log.start()
+        cleanup.append(summary_log.stop)
+        cleanup.append(lambda: summary_client.stop(timeout_seconds=10))  # type: ignore[union-attr]
+        summary_since = summary_log.mark()
+        summary_client.summarize(tuple(plan.summary_blocks))
+        time.sleep(plan.summary_warmup_seconds)
+
+    # --- 会議の開始 ---------------------------------------------------------------------
+    meeting_start = clock()
+    if summary_client is not None:
+        # 会議が始まったとき、作成ジョブ管理部は、割り当てを会議中へ切り替え、要約を区切りで止める。
+        summary_client.set_cpu(CpuMode.MEETING)
+        summary_client.interrupt()
+    started = clock()
+    ready_interpreter = interpreter.start(interpreter_start, timeout_seconds=START_TIMEOUT_SECONDS)
+    startup = clock() - started
+
+    def watch_summary() -> None:
+        """要約が区切りで止まったら、時刻を控えて、生成ワーカーを止める（メモリを空ける）。"""
+        assert summary_log is not None and summary_client is not None
+        try:
+            moment, message = summary_log.wait_for(
+                (Interrupted, Summary),
+                since=summary_since,
+                timeout_seconds=plan.generation_timeout_seconds,
+            )
+            if isinstance(message, Interrupted):
+                state["interrupted_at"] = moment
+            else:
+                errors.append(
+                    "要約が、区切りで止まる前に終わりました。要約のブロックを増やしてください"
+                )
+            summary_log.stop()
+            summary_client.stop(timeout_seconds=30)
+        except HarnessError as error:
+            errors.append(str(error))
+
+    watcher = threading.Thread(target=watch_summary, daemon=True)
+    if summary_client is not None:
+        watcher.start()
+
+    # --- 質問の場面: 決めた時刻に、質問を依頼する -----------------------------------------
+    asker: threading.Thread | None = None
+    stream_origin: list[float] = []
+
+    def ask() -> None:
+        client = make_generation_client()
+        log: EventLog | None = None
+        try:
+            requested = clock()
+            ready = client.start(generation_start, timeout_seconds=START_TIMEOUT_SECONDS)
+            ready_at = clock()
+            state["generation_load_seconds"] = ready.load_seconds
+            log = EventLog(client, clock=clock)
+            log.start()
+            with lines_lock:
+                lines = [*plan.seed_lines, *live_lines]
+            question_input = build_question_input(
+                QuestionScene.DURING_MEETING, lines, None, plan.question_max_chars
+            )
+            result = request_questions(
+                client,
+                log,
+                question_input,
+                timeout_seconds=plan.generation_timeout_seconds,
+                clock=clock,
+            )
+            log.stop()
+            log = None
+            client.stop(timeout_seconds=30)
+            state["question"] = (requested, ready_at, result.finished_at, clock())
+            state["pairs"] = tuple((pair.english, pair.japanese) for pair in result.questions.pairs)
+        except Exception as error:  # noqa: BLE001 (別のスレッドの失敗は、結果へ記録する)
+            errors.append(f"質問の作成に失敗しました: {error}")
+            if log is not None:
+                log.stop()
+            client.stop(timeout_seconds=5)
+
+    def on_tick(offset: float) -> None:
+        nonlocal asker
+        if not stream_origin:
+            stream_origin.append(clock() - offset)
+        if (
+            plan.scenario == SCENARIO_QUESTION
+            and asker is None
+            and offset >= plan.question_at_seconds
+        ):
+            asker = threading.Thread(target=ask, daemon=True)
+            asker.start()
+
+    def on_subtitle(subtitle: Subtitle) -> None:
+        with lines_lock:
+            live_lines.append(subtitle.english)
+
+    try:
+        outcome = stream_audio(
+            interpreter,
+            plan.audio,
+            speed=plan.speed,
+            on_tick=on_tick,
+            on_subtitle=on_subtitle,
+            deadline_seconds=plan.stream_deadline_seconds,
+            clock=clock,
+        )
+    finally:
+        # 音声が終わっても、質問の作成と、要約の中断は、終わるまで待つ。
+        if asker is not None:
+            asker.join(timeout=plan.generation_timeout_seconds)
+        if summary_client is not None:
+            watcher.join(timeout=plan.generation_timeout_seconds)
+        for action in reversed(cleanup):
+            try:
+                action()
+            except Exception:  # noqa: BLE001, S110 (後始末の失敗は、測定の結果に影響しない)
+                pass
+
+    # 時刻の原点を、会議の開始（通訳ワーカーの起動を始めた時点）にそろえる。
+    shift = outcome.origin_seconds - meeting_start
+    records = [
+        dataclasses.replace(
+            record,
+            sent_seconds=record.sent_seconds + shift,
+            arrived_seconds=record.arrived_seconds + shift,
+        )
+        for record in outcome.records
+    ]
+    question = None
+    if "question" in state:
+        requested, ready_at, finished_at, stopped_at = state["question"]  # type: ignore[misc]
+        question = QuestionTimeline(
+            requested - meeting_start,
+            ready_at - meeting_start,
+            finished_at - meeting_start,
+            stopped_at - meeting_start,
+        )
+    elif plan.scenario == SCENARIO_QUESTION:
+        errors.append(
+            "質問ができませんでした（音声が終わるまでに、依頼の時刻に届かなかった可能性）"
+        )
+    interrupted = state.get("interrupted_at")
+    return ConcurrentOutcome(
+        records=records,
+        stream=outcome,
+        question=question,
+        question_pairs=state.get("pairs", ()),  # type: ignore[arg-type]
+        summary_interrupted_at=(
+            None if interrupted is None else float(interrupted) - meeting_start  # type: ignore[arg-type]
+        ),
+        summary_warmup_seconds=(
+            plan.summary_warmup_seconds if plan.scenario == SCENARIO_OTHER_SUMMARY else None
+        ),
+        interpreter_startup_seconds=startup,
+        interpreter_load_seconds=ready_interpreter.load_seconds,
+        generation_load_seconds=float(
+            state.get("generation_load_seconds", summary_ready_seconds)  # type: ignore[arg-type]
+        ),
+        errors=errors,
     )

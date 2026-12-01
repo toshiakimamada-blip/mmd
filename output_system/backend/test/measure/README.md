@@ -141,3 +141,52 @@ uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
 | 文面 | 要約の 4 項目と、質問（英語と日本語）。質の確認用 |
 
 要約の目標（会議の長さの 4 分の 1）は、位置の情報がある字幕では、字幕の終わりの最大を会議の長さとして求めます。ブロックの大きさを変えると、要約を作り直します。同じ入力でも、文章生成の速さは、PC の状態で回ごとに大きく変わります。
+
+## 通訳と生成を同時に動かす測定（measure_concurrent.py）
+
+通訳ワーカーへ音声を実時間で流しながら、同じ時間に、生成ワーカーを動かします。会議中に質問を作る場面（既定）と、ほかの会議の要約が区切りまで動いている間に会議を始める場面を、同じコマンドで再現します。`backend/` で実行します。
+
+```bash
+# 会議中に質問を作る。音声を送り始めて 60 秒後に、質問を依頼する
+uv run python test/measure/measure_concurrent.py --models-dir /tmp/mmd-models \
+    --speech ../samples/nasa-podcast-ep180-excerpt.wav --repeat 1 --question-at 60 \
+    --report-out /tmp/concurrent-report.md
+
+# 会議中の生成ワーカーのスレッド数を変えて、字幕の遅れと質問の作成時間の関係を比べる
+uv run python test/measure/measure_concurrent.py --models-dir /tmp/mmd-models \
+    --speech ../samples/nasa-podcast-ep180-excerpt.wav --repeat 1 --threads 1,2,4 --nice 10
+
+# ほかの会議の要約が、ブロックの途中まで動いている間に、会議を始める
+uv run python test/measure/measure_concurrent.py --models-dir /tmp/mmd-models \
+    --speech ../samples/nasa-podcast-ep180-excerpt.wav --repeat 1 --scenario other-summary \
+    --seed-subtitles /tmp/long-subtitles.jsonl --summary-lines 300
+```
+
+| 引数 | 意味 |
+|---|---|
+| `--scenario` | `question`（既定）か `other-summary` |
+| `--question-at` | 質問を依頼する時刻（音声を送り始めてから何秒後か。既定 60） |
+| `--seed-subtitles` | `question` では、質問の入力の先頭に足す、会議のそれまでの字幕（2 時間分の字幕を渡すと、長い会議の途中の質問になる）。`other-summary` では、要約する字幕 |
+| `--summary-lines` `--summary-warmup` | `other-summary` で、要約する行数と、会議の開始の何秒前から要約を動かすか |
+| `--threads` `--nice` | 会議中の生成ワーカーの割り当て。`--threads 1,2,4` のように複数を渡すと、値ごとに最初から測り直し、最後に比べる表を出す |
+| `--interpreter-threads` `--block-chars` | 通訳ワーカーのスレッド数と、質問の入力の上限（ブロックの大きさ） |
+| `--speed` `--fast` `--seconds` `--repeat` `--gap` | 音声の流し方（`measure_interpreter.py` と同じ） |
+| `--app-server-mb` | 合計に足す、アプリサーバーの常駐メモリ（既定 55.1MB。出荷するコンテナで測った値） |
+
+出力は、次のとおりです。
+
+| 項目 | 内容 |
+|---|---|
+| 質問の作成時間 | 起動（依頼から準備完了まで）・生成・合計。3 分（180 秒）と比べる |
+| 字幕の遅れ | 質問の依頼の前・依頼から完了まで・完了のあと。件数・中央値・95 パーセンタイル・最大・10 秒を超えた件数。完了から、遅れが 10 秒以内の字幕が届くまでの時間（戻らなかったときは、そう書く） |
+| 遅れの推移 | 字幕を受け取った時刻を 10 秒ごとに区切った、件数と最大の遅れ。質問の依頼・生成ワーカーの準備完了・質問の完了を、同じ表に並べる |
+| メモリ | 通訳ワーカーと生成ワーカーの常駐メモリの最大と、配分との比べ方。**2 つのワーカーの合計**に、アプリサーバーを足し、場面の配分の合計（利用時 7.0GB・自動テスト時 7.4GB）に収まるかを出す。収まらないときは、「収まらない」と超えた量を書く |
+
+読み方の注意です。
+
+- 時刻は、会議の開始（通訳ワーカーの起動を始めた時点）からの秒数です。字幕の遅れは、`measure_interpreter.py` と同じに、先頭の音声を送った時刻から、字幕を受け取った時刻までです
+- 質問は、会議の最中に、通訳ワーカーが動いている状態で依頼します。生成ワーカーは、会議中の割り当て（`generation_cpu_threads_during_meeting`・`generation_nice_during_meeting`）で起動し、質問ができたら止めます（作成ジョブ管理部と同じ）
+- 会議開始時の待ち時間は含まれません。ハーネスは、通訳ワーカーのモデルの読み込みが終わってから、音声を送ります（アプリは、読み込みの間も音声をためます）
+- 自動テスト時の合計には、開発用のコンテナ（1.6GB）とテスト用のブラウザー（0.5GB）の配分を、そのまま足します。この 2 つは測れないためです
+- 配分に収まらない場合の手立ては、基本設計書の非機能要件設計書「メモリの配分」にあります（文章生成モデルへ一度に渡す量を減らす → AI モデルを差し替える）
+- 音声が終わっても、質問の作成や要約の中断が終わっていないときは、終わるまで待ちます。そのあとの字幕の遅れは測れないため、音声を長めにします（`--repeat 2` など）
