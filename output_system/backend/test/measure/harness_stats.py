@@ -983,8 +983,16 @@ def render_concurrent_report(summary: ConcurrentRunSummary) -> str:
         f"nice {summary.generation_nice}",
         f"- 調整値: {summary.settings_text}",
         f"- 字幕: {len(records)} 件",
-        "",
     ]
+    if records:
+        first = min(records, key=lambda item: item.sent_seconds)
+        lines += [
+            "- 会議の開始（通訳ワーカーの起動を始めた時点）から、音声を送り始めるまで: "
+            f"{first.sent_seconds - first.start_seconds:.1f} 秒（通訳ワーカーのモデルの読み込み）",
+            "- 会議の開始から、最初の字幕を受け取るまで: "
+            f"{min(item.arrived_seconds for item in records):.1f} 秒",
+        ]
+    lines.append("")
     events: dict[float, str] = {}
     if question is not None:
         within = question_within_target(question.total_seconds)

@@ -223,6 +223,43 @@ class TestConcurrentReportForQuestion:
         assert "会議開始時の待ち時間" in text
 
 
+class TestStartOfMeeting:
+    """会議の開始から、音声を送り始めるまでと、最初の字幕まで。"""
+
+    def test_should_report_the_startup_and_the_first_subtitle_time(self) -> None:
+        """
+        【テスト対象】harness_stats.render_concurrent_report
+        【テスト内容】最初の字幕の先頭の音声を、会議の開始から 40.4 秒後に送り（その音声の位置は
+            1.0 秒）、93.8 秒後に字幕を受け取った
+        【期待結果】通訳ワーカーの起動（音声を送り始めるまで）は 39.4 秒、最初の字幕を受け取るまでは
+            93.8 秒と書く。要約が動いている間に会議を始めると、起動が長くなることを読める
+        """
+        first = stats.SubtitleRecord(
+            index=0,
+            start_seconds=1.0,
+            audio_seconds=3.0,
+            english="Hello.",
+            japanese="こんにちは。",
+            wait_seconds=0.0,
+            transcribe_seconds=2.0,
+            translate_seconds=0.2,
+            sent_seconds=40.4,
+            arrived_seconds=93.8,
+        )
+        text = stats.render_concurrent_report(question_summary(records=[first]))
+        assert "音声を送り始めるまで: 39.4 秒" in text
+        assert "最初の字幕を受け取るまで: 93.8 秒" in text
+
+    def test_should_not_print_them_without_subtitles(self) -> None:
+        """
+        【テスト対象】harness_stats.render_concurrent_report
+        【テスト内容】字幕が 1 件も無い
+        【期待結果】起動と最初の字幕の行を出さない（値が無い行を作らない）
+        """
+        text = stats.render_concurrent_report(question_summary(records=[]))
+        assert "最初の字幕を受け取るまで" not in text
+
+
 class TestConcurrentReportForOtherSummary:
     """ほかの会議の要約が、区切りまで動いている間に会議を始める場面の報告。"""
 
