@@ -365,6 +365,55 @@ class TestGenerationRequests:
             log.stop()
 
 
+class TestTwoHourSummary:
+    """2 時間分（2,320 件）の字幕を、最後まで要約の依頼として通せること。"""
+
+    def test_should_time_every_block_of_a_two_hour_summary(
+        self, generation: GenerationClient
+    ) -> None:
+        """
+        【テスト対象】harness_run.request_summary と、2 時間分の字幕のファイルの読み取り
+        【テスト内容】見本の字幕（116 件）を 2,320 件にくり返し（samples/make_long_subtitles.py と
+            同じ作り方）、4,000 文字のブロックに分けて、偽の生成ワーカーへ要約を依頼する
+        【期待結果】ブロックの数だけ、ブロックごとの時間が出る（20 ブロック以上）。統合の時間が
+            出る。会議の長さは、字幕の位置から 7,200 秒以上になる（実モデルでの測定は時間が
+            かかるため、ここでは偽のエンジンで、2 時間分でも最後まで動くことを確かめる）
+        """
+        import importlib.util
+
+        from meeting_interpreter.generation.inputs import split_into_blocks
+
+        samples = Path(__file__).resolve().parents[3] / "samples"
+        spec = importlib.util.spec_from_file_location(
+            "make_long_subtitles", samples / "make_long_subtitles.py"
+        )
+        assert spec is not None and spec.loader is not None
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        sample = tool.read_sample(
+            (samples / "nasa-podcast-ep180-excerpt.subtitles.jsonl").read_text().splitlines()
+        )
+        built = tool.build_long(sample, 2320, gap_seconds=1.0)
+        import json
+
+        loaded = stats.read_subtitle_file(json.dumps(item, ensure_ascii=False) for item in built)
+        blocks = split_into_blocks(loaded.english, 4000)
+        assert len(loaded.english) == 2320
+        assert loaded.last_end_seconds is not None and loaded.last_end_seconds >= 7200
+        assert len(blocks) >= 20
+
+        generation.start(generation_start(), timeout_seconds=START_TIMEOUT)
+        log = run.EventLog(generation)
+        log.start()
+        try:
+            result = run.request_summary(generation, log, blocks, timeout_seconds=120.0)
+        finally:
+            log.stop()
+        assert len(result.block_seconds) == len(blocks)
+        assert result.merge_seconds is not None
+        assert result.seconds == pytest.approx(sum(result.block_seconds) + result.merge_seconds)
+
+
 class TestStreamedRecordsFeedTheStats:
     """流した結果を、集計と報告へ渡せること（2 つのモジュールの継ぎ目）。"""
 
