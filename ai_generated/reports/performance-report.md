@@ -392,7 +392,7 @@ flowchart LR
 | 通訳・実時間 | 2026-12-01 05:29 | `measure_interpreter.py --speech <見本> --repeat 1 --subtitles-out` | 字幕 116 件は `output_system/samples/nasa-podcast-ep180-excerpt.subtitles.jsonl`（この測定の出力そのもの）。「4」の表は、このファイルから再計算して照合しました |
 | 通訳・最速 | 2026-12-01 05:36 | 同上に `--fast` | 値は標準出力から写しました（原本は消えました） |
 | 生成・8 スレッド（見本の字幕） | 2026-12-01 05:44 | `measure_generation.py --subtitles <見本の字幕> --threads 8` | 値は標準出力から写しました（原本は消えました） |
-| 生成・4 スレッド（見本の字幕。2 時間分は途中で中断） | 2026-12-01 23:14 | `measure_generation.py --subtitles <見本の字幕> --long-subtitles <2,320 件> --threads 4` | 見本の字幕の分だけ、進み具合の記録から写しました |
+| 生成・4 スレッド（見本の字幕。2 時間分は途中で中断） | 2026-12-01 23:14 | `measure_generation.py --subtitles <見本の字幕> --long-subtitles <2,320 件> --threads 4` | 見本の字幕の分だけ、進み具合の記録（`ai_generated/reports/measurements/generation-4threads-progress.txt`）から写しました |
 | 同時・会議中に質問を作る（4 スレッド） | 2026-12-01 10:25 | `measure_concurrent.py --repeat 2 --question-at 60 --seed-subtitles <2,320 件>` | `ai_generated/reports/measurements/concurrent-question-4threads.md` |
 | 同時・会議中に質問を作る（1 スレッド） | 2026-12-01 10:48 | 同上に `--threads 1,2`（1 スレッドの回だけ終わり、2 スレッドの前で中断） | `ai_generated/reports/measurements/concurrent-question-1thread.md` |
 | 同時・ほかの会議の要約 | 2026-12-01 10:38 | `measure_concurrent.py --scenario other-summary --seed-subtitles <2,320 件> --summary-lines 300 --summary-warmup 20` | `ai_generated/reports/measurements/concurrent-other-summary.md` |
