@@ -18,16 +18,21 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Final
 
-# 処理ログの集計コマンド（標準ライブラリだけの 1 ファイル）の百分位の計算を、そのまま使う。
+# 処理ログの集計コマンド（標準ライブラリだけの 1 ファイル）の、目標の秒数・百分位・その計算を、
+# そのまま使う。2 つの道具で、目標と 95 パーセンタイルの意味が食い違わないようにするため。
 _TOOLS_DIR = Path(__file__).resolve().parents[3] / "tools"
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.append(str(_TOOLS_DIR))
-from summarize_processing_log import percentile  # noqa: E402
+from summarize_processing_log import (  # noqa: E402
+    DEFAULT_LIMIT_SECONDS,
+    PERCENTILE,
+    percentile,
+)
 
 # --- 目標と配分（基本設計書の非機能要件設計書） --------------------------------------
 
-# 字幕の遅れの目標（秒）。
-DELAY_TARGET_SECONDS: Final = 10.0
+# 字幕の遅れの目標（秒）。処理ログの集計コマンドの既定と同じ値。
+DELAY_TARGET_SECONDS: Final = DEFAULT_LIMIT_SECONDS
 # 質問の作成時間の目標（秒）。ボタンを押してから 3 分以内（モデルの読み込みを含む）。
 QUESTION_TARGET_SECONDS: Final = 180.0
 # 要約の作成時間の目標は、会議の長さの 1/4。
@@ -92,7 +97,7 @@ def spread(values: Sequence[float]) -> Spread | None:
     """値の件数・中央値・95 パーセンタイル（最近順位法）・最大を求める。値が無ければ None。"""
     if not values:
         return None
-    p95 = percentile(list(values), 95)
+    p95 = percentile(list(values), PERCENTILE)
     assert p95 is not None
     return Spread(count=len(values), median=float(median(values)), p95=p95, maximum=max(values))
 

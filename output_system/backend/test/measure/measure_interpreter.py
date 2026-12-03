@@ -99,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         translation_beam_size=arguments.translation_beam,
         interpreter_cpu_threads=arguments.threads,
     )
+    run.require_audio(arguments.speech)
     speech = load_speech(str(arguments.speech))
     gap = silence(arguments.gap)
     audio = silence(1.0) + gap.join([speech] * arguments.repeat) + gap

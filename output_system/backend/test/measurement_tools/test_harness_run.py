@@ -180,6 +180,33 @@ class TestStreamAudio:
         assert outcome.records[-1].wait_seconds > 0.0
 
 
+class TestRequireAudio:
+    """音声のファイルが無いときの止まり方。見本の音声は、リポジトリに置いていない。"""
+
+    def test_should_stop_with_the_procedure_when_the_audio_is_missing(self, tmp_path: Path) -> None:
+        """
+        【テスト対象】harness_run.require_audio
+        【テスト内容】まだ作っていない見本の音声のパスを渡す
+        【期待結果】SystemExit で止まる。文面に、取得と変換の手順の場所
+            （output_system/samples/README.md）と、渡したパスが入る
+        """
+        missing = tmp_path / "nasa-podcast-ep180-excerpt.wav"
+        with pytest.raises(SystemExit) as stopped:
+            run.require_audio(missing)
+        assert "output_system/samples/README.md" in str(stopped.value)
+        assert str(missing) in str(stopped.value)
+
+    def test_should_accept_an_existing_file(self, tmp_path: Path) -> None:
+        """
+        【テスト対象】harness_run.require_audio
+        【テスト内容】ある音声のファイルを渡す
+        【期待結果】止まらない
+        """
+        audio = tmp_path / "speech.wav"
+        audio.write_bytes(b"RIFF")
+        run.require_audio(audio)
+
+
 class TestMemorySampler:
     """メモリの控え。"""
 

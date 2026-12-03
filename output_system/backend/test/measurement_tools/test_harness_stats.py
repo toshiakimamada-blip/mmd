@@ -91,6 +91,61 @@ class TestSpread:
         assert stats.count_over([10.0, 10.01, 9.99, 11.0], 10.0) == 2
 
 
+class TestSameNumbersAsTheProcessingLogSummary:
+    """処理ログの集計コマンド（tools/summarize_processing_log.py）と、同じ数え方をすること。"""
+
+    def test_should_share_the_target_and_the_percentile_with_the_log_summary(self) -> None:
+        """
+        【テスト対象】harness_stats の DELAY_TARGET_SECONDS と PERCENTILE
+        【テスト内容】処理ログの集計コマンドの目標の秒数（DEFAULT_LIMIT_SECONDS）と百分位（PERCENTILE）
+        【期待結果】同じ値を使う（2 つの道具で、目標と 95 パーセンタイルの意味が食い違わない）
+        """
+        import summarize_processing_log as tool
+
+        assert stats.DELAY_TARGET_SECONDS == tool.DEFAULT_LIMIT_SECONDS
+        assert stats.PERCENTILE == tool.PERCENTILE
+
+    def test_should_count_the_same_spread_as_the_log_summary_for_the_same_delays(self) -> None:
+        """
+        【テスト対象】harness_stats.spread と count_over
+        【テスト内容】同じ遅れの並び（20 件。ちょうど 10 秒・10 秒超・偶数件の中央値を含む）を、
+            処理ログの集計コマンドの表（字幕を画面へ送った記録の duration_ms）と、
+            測定ハーネスの集計の両方に通す
+        【期待結果】中央値・95 パーセンタイル・最大・10 秒を超えた件数が、表の文字のとおり一致する
+        """
+        import summarize_processing_log as tool
+
+        delays = [
+            3.25, 4.5, 5.75, 6.0, 6.5, 7.25, 8.0, 8.5, 9.0, 9.75,
+            10.0, 10.0, 10.25, 11.5, 12.0, 13.75, 15.5, 18.25, 21.0, 26.75,
+        ]  # fmt: skip
+        meeting = "c" * 32
+        lines = [
+            json.dumps(
+                {
+                    "timestamp": "2026-12-01T05:30:00.000Z",
+                    "log_type": "processing",
+                    "level": "info",
+                    "process_type": "subtitle_sent",
+                    "meeting_id": meeting,
+                    "duration_ms": seconds * 1000,
+                }
+            )
+            for seconds in delays
+        ]
+        text = tool.render(tool.read_logs(lines))
+        row = next(line for line in text.splitlines() if line.startswith(f"| `{meeting}` |"))
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        result = stats.spread(delays)
+        assert result is not None
+        assert cells[5:9] == [
+            f"{result.median:.2f}",
+            f"{result.p95:.2f}",
+            f"{result.maximum:.2f}",
+            str(stats.count_over(delays, stats.DELAY_TARGET_SECONDS)),
+        ]
+
+
 class TestSubtitleRecord:
     """字幕 1 件の値と、JSON の 1 行への出し入れ。"""
 

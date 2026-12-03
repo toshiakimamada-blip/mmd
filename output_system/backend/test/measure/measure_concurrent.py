@@ -177,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--speed は 0 より大きい数にしてください")
     config = run.load_config()
 
+    run.require_audio(arguments.speech)
     speech = load_speech(str(arguments.speech))
     gap = silence(arguments.gap)
     audio = silence(1.0) + gap.join([speech] * arguments.repeat) + gap

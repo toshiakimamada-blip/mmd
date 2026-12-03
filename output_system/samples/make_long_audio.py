@@ -85,6 +85,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="書き出し先を上書きする")
     arguments = parser.parse_args(argv)
 
+    if not arguments.sample.is_file():
+        sys.stderr.write(
+            f"{arguments.sample} がありません。見本の音声は、リポジトリに置いていません。"
+            "samples/README.md の「見本の作り方」の手順で、取得と切り出しをしてください。\n"
+        )
+        return 1
     if arguments.output.exists() and not arguments.force:
         sys.stderr.write(f"{arguments.output} がすでにあります。上書きは --force を付けます。\n")
         return 1

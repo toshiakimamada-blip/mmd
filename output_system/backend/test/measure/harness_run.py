@@ -100,6 +100,26 @@ class HarnessError(RuntimeError):
     """測定を続けられない失敗（ワーカーの失敗・終了・時間切れ）。"""
 
 
+# 見本の音声の取得と変換の手順の場所。音声は、公開のリポジトリに置かず、手順だけを置いている。
+SAMPLES_README: Final = "output_system/samples/README.md"
+
+
+def require_audio(path: Path) -> None:
+    """音声のファイルがあることを確かめる。無ければ、取得と変換の手順を案内して止まる。
+
+    見本の音声（NASA のポッドキャストの一部）は、リポジトリに置いていない。各自が、
+    output_system/samples/README.md の手順で取得し、切り出して作る。
+
+    Raises:
+        SystemExit: ファイルが無いとき。
+    """
+    if not path.is_file():
+        raise SystemExit(
+            f"音声のファイル {path} がありません。見本の音声は、リポジトリに置いていません。"
+            f"{SAMPLES_README} の「見本の作り方」の手順で、取得と切り出しをしてください"
+        )
+
+
 # --- メモリ --------------------------------------------------------------------------
 
 

@@ -16,3 +16,7 @@
 **/*.sqlite3*
 **/.env
 **/.env.*
+# 測定と確認の道具・見本の音声と字幕・テストを、イメージへ入れない（Dockerfile の COPY は使わない）。
+samples/
+backend/test/
+**/*.wav

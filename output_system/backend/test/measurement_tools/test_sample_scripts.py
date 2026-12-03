@@ -198,6 +198,20 @@ class TestMakeLongAudio:
         assert long_audio.main([str(sample), str(output), "--seconds", "4", "--force"]) == 0
         assert wav_format(output)[3] > 3.9
 
+    def test_should_explain_how_to_get_the_sample_when_it_is_missing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """
+        【テスト対象】make_long_audio.main
+        【テスト内容】見本の音声がまだ無い（リポジトリには置いていない）
+        【期待結果】終了コード 1。標準エラーに、取得と変換の手順の場所（samples/README.md）が出る。
+            出力のファイルを作らない
+        """
+        output = tmp_path / "long.wav"
+        assert long_audio.main([str(tmp_path / "missing.wav"), str(output)]) == 1
+        assert "README.md" in capsys.readouterr().err
+        assert not output.exists()
+
     @pytest.mark.parametrize(("rate", "channels"), [(48000, 1), (16000, 2)])
     def test_should_reject_a_sample_that_is_not_16khz_mono(
         self, tmp_path: Path, rate: int, channels: int
