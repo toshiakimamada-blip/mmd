@@ -283,6 +283,21 @@ class TestJudgeOsPackage:
 
         assert [p.kind for p in problems] == ["非商用に限る"]
 
+    def test_should_flag_a_main_package_without_a_copyright_file(self):
+        """
+        【テスト対象】find_problems（OS の部品）
+        【テスト内容】配布の区分が main でも、copyright のファイルが無い部品
+        【期待結果】「未確認」として見つける（表示の義務の文書が、イメージに無いことを見逃さない）
+        """
+        package = {
+            "name": "bare", "version": "1", "component": "main", "has_copyright_file": False,
+            "licenses": [], "noncommercial_lines": [],
+        }  # fmt: skip
+
+        problems = tool.find_problems({"python": [], "npm": [], "os": [package]})
+
+        assert [p.kind for p in problems] == ["未確認"]
+
     def test_should_show_only_identifier_like_license_names(self, tmp_path: Path):
         """
         【テスト対象】render_components（OS の表）

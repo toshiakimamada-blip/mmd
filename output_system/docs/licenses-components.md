@@ -3,7 +3,7 @@
 出荷するイメージに入る部品を、メタデータから機械的に集めた一覧です。**このファイルは道具（`scripts/license_inventory.py`）が作ります。手で書き換えません。** 集め直す手順は[licenses.md](licenses.md)の「一覧の更新」にあります。
 
 - 集めた日: 2026-12-04
-- 集めたイメージ: toshiakimamada-blip-mmd-output-system（イメージ ID sha256:6476a6b7fd31、作成 2026-12-04 08:51 JST）
+- 集めたイメージ: toshiakimamada-blip-mmd-output-system（イメージ ID sha256:a11d2bbefaaa、作成 2026-12-04 08:51 JST）
 - 部品の数: Python 52・画面 6・Ubuntu 108
 - 非商用に限るライセンスの部品: 0 件
 - ライセンスを確認できなかった部品: 0 件

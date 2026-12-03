@@ -578,7 +578,9 @@ def find_problems(inventory: dict[str, Any]) -> list[Problem]:
         verdict = _os_judgement(package).commercial_limit
         if verdict == "はい":
             kind = "非商用に限る"
-        elif verdict == "未確認":
+        elif verdict == "未確認" or not package.get("has_copyright_file", True):
+            # copyright のファイルが無い部品は、表示の義務の文書がイメージに無い。
+            # 判定とは別に見つける。
             kind = "未確認"
         else:
             continue
