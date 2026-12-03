@@ -83,3 +83,41 @@
 #### イメージの通常の更新（セキュリティの更新ではない）
 
 指摘なし。
+
+## 2026-12-04 08:45 JST 確認（更新の後。使う部品のライセンス文の同梱を足したイメージ）
+
+- 実行: `scripts/check-vulnerabilities.sh --record --label 更新の後。使う部品のライセンス文の同梱を足したイメージ`
+- 結果: 出荷物 2 件（Python 1・画面 1・イメージ 0・取り下げられた版 0）。参考 1 件（画面の開発用 1・イメージの通常の更新 0）
+- イメージ: `docker compose build --pull --build-arg APT_REFRESH=…` で作り直し、apt の最新の更新を取り込んだ（ビルドの出力で、python3.12・libsqlite3-0 などの更新を取得したことを確かめた）。作り直したあとの確認で、Ubuntu のセキュリティの更新は 0 件
+- 補足: この確認のあと、帰属表示のファイル名（`.txt` の付け方）だけを直して、もう 1 回作り直した。部品と apt の層は同じで、作り直したイメージでも、同じ結果（出荷物 2 件・イメージ 0 件）を確かめた（記録は追記していない）
+- 前回の確認（2026-11-30）から増えた指摘: 画面の react-router の 1 件（助言の公開が 2026-12-01）。そのほかは同じ
+
+### 出荷物
+
+#### Python（backend/uv.lock）
+
+| 部品 | 版 | 識別子 | 内容 | 直せる版 | 対応 |
+|---|---|---|---|---|---|
+| diskcache | 5.6.3 | PYSEC-2026-2447, CVE-2025-69872, GHSA-w8v5-vhqr-4h9v | DiskCache (python-diskcache) through 5.6.3 uses Python pickle for serialization by defaul… | なし | **使い続ける。** 2026-11-30 の記録の diskcache の行と同じ理由。2026-12-04 に、次の 3 つを確かめ直した。(a) PyPI の最新版は 5.6.3 のまま（修正版なし）。(b) 条件: キャッシュのフォルダーへ書き込めること。(c) アプリでの使い方: diskcache は、llama-cpp-python の `LlamaDiskCache`（`llama_cache.py` の 111 行目で `diskcache.Cache(cache_dir)` を作る）だけが使う。アプリのコード（`backend/src`）に `set_cache`・`LlamaDiskCache`・`diskcache` が無く、`Llama` のキャッシュは既定の `None` のまま。キャッシュのフォルダーを作らない。出荷物への影響: なし。見直す時機: diskcache の修正版が出たとき（更新のたびの確認で見る）。 |
+
+#### 画面（frontend/package-lock.json の本番の依存）
+
+| 部品 | 版 | 識別子 | 内容 | 直せる版 | 対応 |
+|---|---|---|---|---|---|
+| react-router | 8.0.0 - 8.5.0 | GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj | high React Router: Unauthenticated denial of service via unbounded route-manifest path expansi… | npm audit fix で直せる | **使い続ける（この記録の時点。更新できる版がある）。** (1) 何の脆弱性か: GHSA-2rq8-3rm6-2w8f は、サーバー側で経路を探す React Router のアプリが、細工した要求で資源を使い切る（サービス拒否）。GHSA-qhgm-jj2j-75wj は、React Router が持つ turbo-stream の復号が、攻撃者が与えた直列化データでプロトタイプを汚染する。どちらも修正版は 8.5.1（公開 2026-10-27）。助言の公開は 2026-12-01 で、2026-11-30 の確認のあとに出た。(2) アプリでの使い方: 助言が挙げる影響の範囲は、1 つ目が Framework モード・RSC モード（Framework モードではサーバー側の描画と、経路の遅延探索が条件）、2 つ目が Framework モード。アプリは、ブラウザーだけで動く Data モード（`src/router.tsx` の `createBrowserRouter` と、`src/main.tsx` の `react-router/dom` の `RouterProvider`）で、React Router のサーバー側の仕組みを使わない（画面の配信は FastAPI の静的ファイル）。`@react-router/*` の部品も入れていない。ビルドした画面のスクリプトに、turbo-stream の文字列は無い（2026-12-04 に確かめた）。(3) 出荷物への影響: 助言の条件に当たらないため、なし。(4) 見直す時機と、まだ上げていない理由: 8.5.1 以上（最新の 8.5.3 は 2026-11-24 公開。どちらも公開から 7 日以上。主版は同じ 8）へ上げれば直る。この記録の時点では、使う部品の版を上げていない（版は、利用者の確認なしに変えない決まりで進めている）。次の更新のとき、または利用者が上げてよいと決めたときに、`cd frontend && ../tools/with-pinned-node.sh npm audit fix` で上げる。 |
+
+#### イメージ（Ubuntu のセキュリティの更新）
+
+指摘なし。
+
+### 参考（出荷物に入らない、または脆弱性の指摘ではない）
+
+#### 画面の開発用の依存
+
+| 部品 | 版 | 識別子 | 内容 | 直せる版 |
+|---|---|---|---|---|
+| cross-spawn | 7.0.0 - 7.0.6 | GHSA-ghv9-86vm-4v8m | critical cross-spawn: Command injection on Windows when spawning batch files | npm audit fix で直せる |
+
+#### イメージの通常の更新（セキュリティの更新ではない）
+
+指摘なし。
