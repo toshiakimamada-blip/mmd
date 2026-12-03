@@ -1,0 +1,939 @@
+#!/usr/bin/env python3
+"""出荷物（アプリのイメージ）に入る部品のライセンスを集めて、一覧にする。
+
+標準ライブラリだけで動く。新しいパッケージは要らない。イメージの中の Python（3.12）と、
+開発用コンテナの Python のどちらでも動く。
+
+部品のライセンスは、導入済みの部品のメタデータ（Python の METADATA、npm の package-lock.json、
+Ubuntu の copyright ファイル）から機械的に読む。推測しない。読めないものは「未確認」にする。
+
+サブコマンド
+  collect-python  導入済みの Python の部品（site-packages）を読み、JSON の一覧に書く。
+  collect-os      導入済みの Ubuntu の部品（dpkg）と copyright ファイルを読み、JSON の一覧に書く。
+  collect-npm     package-lock.json の本番の依存を読み、JSON の一覧に書く。
+  bundle          Python の部品のライセンス文を、1 つのフォルダーへ集める
+                  （イメージに同梱するため）。
+                  ライセンス文が無い部品があれば、--supplement の補う文を使う。それも無ければ、
+                  終了コード 1（--strict のとき）。
+  render          集めた JSON を読み、docs/licenses-components.md の Markdown を標準出力へ出す。
+  check           集めた JSON に、非商用に限るライセンスの部品と、確認できない部品が無いかを調べる。
+                  あれば終了コード 1。
+
+「非商用に限るか」の判定は、ライセンスの名前だけで行う。ライセンスの本文は読まない。
+「いいえ」は、名前が既知の業務で使える種類（MIT・Apache-2.0・BSD・GPL など）に当たり、
+非商用に限る語（NC・Non-Commercial・research only など）を含まないことを示す。
+法的な判断ではない。社内の規程に沿うかは、利用者が確認する（docs/licenses.md）。
+"""
+
+import argparse
+import importlib.metadata
+import json
+import re
+import shutil
+import sys
+import tomllib
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+# --- 名前の正規化 ------------------------------------------------------------------------------
+
+
+def canonical_name(name: str) -> str:
+    """Python の部品の名前を、PEP 503 の形（小文字・区切りは「-」1 つ）にそろえる。"""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+# --- ライセンスの名前の判定 ----------------------------------------------------------------------
+
+# 非商用に限る語。式の一部に入っていても見逃さない。
+_NONCOMMERCIAL: Final = re.compile(
+    r"non[-\s]?commercial|(?:^|[-_\s])nc(?:[-_\s]|$)|research[-\s](?:use[-\s])?only"
+    r"|academic[-\s](?:use[-\s])?only|not\s+for\s+commercial|personal\s+use\s+only",
+    re.IGNORECASE,
+)
+
+# 式を、ライセンスの名前に分ける区切り。
+# AND・OR・WITH・and/or・括弧・コンマ・セミコロン・スラッシュ。
+_SPLIT: Final = re.compile(r"\s+(?:and/or|and|or|with)\s+|[(),;]|\s*/\s*", re.IGNORECASE)
+
+# 業務で使える、既知のライセンスの名前（小文字。正規化したあとの形）。
+# 追加するときは、そのライセンスが非商用に限らないことを、配布元の文面で確かめる。
+_KNOWN_FREE: Final = frozenset(
+    {
+        # 許諾が広いもの
+        "mit", "expat", "mit-0", "x11", "isc", "iscl", "0bsd", "zlib", "libpng", "unlicense",
+        "cc0-1.0", "cc0", "public-domain", "public domain", "bsl-1.0", "boost", "blessing",
+        "bzip2-1.0.6", "hpnd", "openssl",
+        "bsd", "bsd-2-clause", "bsd-3-clause", "bsd-4-clause", "2-clause bsd", "3-clause bsd",
+        "bsd 2-clause", "bsd 3-clause", "simplified bsd",
+        "cc-by-4.0", "cc-by-3.0", "cc-by-sa-4.0", "cc-by-sa-3.0",
+        "apache", "apache-2.0", "apache 2.0", "apache 2", "apache-2", "apache software",
+        "psf", "psf-2.0", "python", "python-2.0", "cnri-python",
+        # コピーレフト（注意の欄に書く）
+        "mpl", "mpl-2.0", "lgpl", "lgpl-2", "lgpl-2.0", "lgpl-2.1", "lgpl-3", "lgpl-3.0",
+        "gpl", "gpl-2", "gpl-2.0", "gpl-3", "gpl-3.0",
+        # 例外の名前（WITH の右側）
+        "llvm-exception", "gcc-exception", "gcc-exception-3.1", "classpath-exception-2.0",
+    }
+)  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement:
+    """ライセンスの名前の判定。
+
+    Attributes:
+        commercial_limit: 「非商用に限るか」。「いいえ」「はい」「未確認」のどれか。
+        attention: 注意の欄に書く言葉（コピーレフトの強さなど）。無ければ空。
+    """
+
+    commercial_limit: str
+    attention: str
+
+
+def _family(token: str) -> str:
+    """ライセンスの名前 1 つを、比べるための形にする。
+
+    小文字にして、版の末尾の「+」と「-or-later」を除く。
+    """
+    text = re.sub(r"\blicen[cs]e\b", "", token.strip().lower())
+    text = re.sub(r"\s+", " ", text).strip(" -")
+    if text.startswith("cc "):
+        text = text.replace(" ", "-")  # 「CC BY-SA 4.0」を「cc-by-sa-4.0」にそろえる
+    return re.sub(r"(?:-or-later|-only|\+)$", "", text)
+
+
+def _attention(families: Iterable[str], has_exception: bool) -> str:
+    """コピーレフトの種類から、注意の言葉を作る。"""
+    notes: list[str] = []
+    for family in families:
+        if family.startswith("agpl") or family.startswith("gpl"):
+            note = "強いコピーレフト（GPL）"
+        elif family.startswith("lgpl"):
+            note = "弱いコピーレフト（LGPL）"
+        elif family.startswith("mpl"):
+            note = "弱いコピーレフト（MPL）"
+        elif family.replace(" ", "-").startswith("cc-by-sa"):
+            note = "継承あり（CC BY-SA）"
+        else:
+            continue
+        if has_exception and note.startswith("強い"):
+            note += "。例外つき"
+        if note not in notes:
+            notes.append(note)
+    return "、".join(notes)
+
+
+def judge_license(text: str) -> Judgement:
+    """ライセンスの名前から、「非商用に限るか」を判定する。
+
+    名前は、SPDX の式・メタデータの表記・Debian の名前のどれでもよい。
+
+    Args:
+        text: ライセンスの表記。「MIT AND BSD-3-Clause」のような式でもよい。
+
+    Returns:
+        判定。非商用に限る語を含めば「はい」。すべての名前が既知なら「いいえ」。
+        空、または知らない名前が 1 つでもあれば「未確認」（「いいえ」と言い切らない）。
+    """
+    tokens = [t for t in _SPLIT.split(text) if t.strip()]
+    families = [f for f in (_family(t) for t in tokens) if f]
+    has_exception = bool(re.search(r"\swith\s", text, re.IGNORECASE))
+    attention = _attention(families, has_exception)
+    if _NONCOMMERCIAL.search(text):
+        return Judgement("はい", attention)
+    if not families or any(f not in _KNOWN_FREE for f in families):
+        return Judgement("未確認", attention)
+    return Judgement("いいえ", attention)
+
+
+# --- Python の部品 -----------------------------------------------------------------------------
+
+# ライセンス文・表示の義務の文書のファイル名。
+_LICENSE_FILE: Final = re.compile(
+    r"^(?:licen[cs]es?|copying|notice|thirdpartynotices|third_party_notices|unlicense)"
+    r"(?:[-_. ].*)?$",
+    re.IGNORECASE,
+)
+# パッケージの中の、テストのフォルダー。ここにあるライセンス文は、部品のものではない。
+_TEST_DIRS: Final = frozenset({"test", "tests", "testing"})
+_MAX_LICENSE_FIELD: Final = 100
+
+
+def _license_files(files: Iterable[str]) -> list[str]:
+    """導入したファイルの経路から、その部品のライセンス文を選ぶ。
+
+    選ぶのは、次の 2 つ。
+    - dist-info の中の、licenses/ の下のファイルと、名前がライセンス文らしいファイル。
+    - パッケージのフォルダー直下（深さ 2）の、名前がライセンス文らしいファイル。テストの中は除く。
+    """
+    selected: list[str] = []
+    for relative in files:
+        parts = relative.split("/")
+        name = parts[-1]
+        if parts[0].endswith(".dist-info"):
+            under_licenses = len(parts) > 2 and parts[1] in {"licenses", "license_files"}
+            if under_licenses or _LICENSE_FILE.match(name):
+                selected.append(relative)
+        elif len(parts) == 2 and _LICENSE_FILE.match(name) and parts[0] not in _TEST_DIRS:
+            selected.append(relative)
+    return sorted(selected)
+
+
+def _display_license(metadata: Any) -> str:
+    """メタデータから、表示するライセンスの表記を選ぶ。
+
+    SPDX の式（License-Expression）を優先する。次に、短い License の値。
+    License にライセンス文の全文が入っているときは、分類（Classifier）の名前を使う。
+    """
+    expression = (metadata.get("License-Expression") or "").strip()
+    if expression:
+        return expression
+    value = (metadata.get("License") or "").strip()
+    if value and "\n" not in value and len(value) <= _MAX_LICENSE_FIELD:
+        return value
+    classified = []
+    for classifier in metadata.get_all("Classifier") or []:
+        parts = [p.strip() for p in classifier.split("::")]
+        if parts[0] == "License" and len(parts) >= 3:
+            classified.append(parts[-1])
+    if classified:
+        return " / ".join(classified)
+    return value.splitlines()[0][:60] + "…" if value else ""
+
+
+def collect_python(site_packages: Path, environment: str) -> list[dict[str, Any]]:
+    """site-packages の導入済みの部品を読む。
+
+    Args:
+        site_packages: 読む site-packages のフォルダー。
+        environment: この環境の呼び名（結果に書く）。
+
+    Returns:
+        部品ごとの辞書（名前の順）。キーは次のとおり。
+        name・version・license・environment のほか、
+        license_files（site-packages からの相対パス）と、
+        bundled_libraries（wheel が `<名前>.libs/` に同梱した共有ライブラリのファイル名）。
+    """
+    packages: list[dict[str, Any]] = []
+    for dist in importlib.metadata.distributions(path=[str(site_packages)]):
+        metadata = dist.metadata
+        files = [str(f).replace("\\", "/") for f in (dist.files or [])]
+        libraries = sorted(
+            {f.split("/")[-1] for f in files if f.split("/")[0].endswith(".libs") and "/" in f}
+        )
+        packages.append(
+            {
+                "name": metadata["Name"],
+                "version": metadata["Version"],
+                "license": _display_license(metadata),
+                "license_files": _license_files(files),
+                "bundled_libraries": libraries,
+                "environment": environment,
+            }
+        )
+    return sorted(packages, key=lambda p: (canonical_name(p["name"]), p["version"]))
+
+
+@dataclass(slots=True)
+class BundleResult:
+    """ライセンス文を集めた結果。
+
+    Attributes:
+        copied_packages: ライセンス文（または補う文）を集めた部品の数。
+        copied_files: コピーしたファイルの数。
+        missing: ライセンス文が無く、補う文も無い部品の名前。
+        supplemented: 補う文を使った部品の名前。
+    """
+
+    copied_packages: int = 0
+    copied_files: int = 0
+    missing: list[str] = field(default_factory=list)
+    supplemented: list[str] = field(default_factory=list)
+
+
+def _as_text_name(relative: str) -> str:
+    """相対パスの最後の名前が .txt で終わらないとき、.txt を足す（LICENSE → LICENSE.txt）。
+
+    アプリサーバーは、集めたライセンス文を画面のファイルと同じ仕組みで配る。拡張子で種類を決めるため、
+    拡張子の無い名前（LICENSE）や、プログラムの拡張子（AUTHORS.py・LICENSE.llama.cpp）のファイルは、
+    ブラウザーが表示せずに保存を始めてしまう。.txt を足して、テキストとして開けるようにする。
+    """
+    return relative if relative.lower().endswith(".txt") else relative + ".txt"
+
+
+def _copy(source: Path, destination: Path) -> None:
+    """ファイルを、フォルダーを作りながらコピーする。"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+
+
+def bundle_licenses(
+    environments: Sequence[tuple[str, Path]], out_dir: Path, supplement: Path | None
+) -> BundleResult:
+    """Python の部品のライセンス文を、`out_dir/<名前>-<版>/` の下へ集める。
+
+    同じ名前と版の部品が 2 つの環境にあるときは、1 度だけ集める。
+    `supplement/<正規化した名前>/` に補う文があれば、部品が自分のライセンス文を持つかによらず、
+    同梱する。
+    自分のライセンス文も補う文も無い部品は、missing に載せる。
+
+    Args:
+        environments: (環境の呼び名, site-packages のフォルダー) の並び。
+        out_dir: 集める先。
+        supplement: 補う文を置いたフォルダー。無ければ None。
+
+    Returns:
+        集めた結果。
+    """
+    result = BundleResult()
+    seen: set[tuple[str, str]] = set()
+    index = [
+        "# Python の部品のライセンス文",
+        "# 名前 版（ライセンスの表記）: ファイル（このフォルダーからの相対）",
+    ]
+    for label, site in environments:
+        for package in collect_python(site, label):
+            key = (canonical_name(package["name"]), package["version"])
+            if key in seen:
+                continue
+            seen.add(key)
+            folder = f"{package['name']}-{package['version']}"
+            destination = out_dir / folder
+            heading = (
+                f"{package['name']} {package['version']}（{package['license'] or '表記なし'}）"
+            )
+            copied = []
+            for relative in package["license_files"]:
+                parts = relative.split("/")
+                inner = "/".join(parts[1:]) if parts[0].endswith(".dist-info") else relative
+                inner = _as_text_name(inner)
+                _copy(site / relative, destination / inner)
+                copied.append(f"{folder}/{inner}")
+            # 補う文は、部品が自分のライセンス文を持つかによらず、あれば同梱する。
+            # 持たない部品の文を補うほか、部品の中に取り込まれた別の部品の文
+            # （例: llama-cpp-python が組み立てた llama.cpp）を足すためにも使う。
+            extra = supplement / key[0] if supplement is not None else None
+            extra_files: list[Path] = []
+            if extra is not None and extra.is_dir():
+                extra_files = sorted(p for p in extra.rglob("*") if p.is_file())
+            for source in extra_files:
+                inner = _as_text_name(source.relative_to(extra).as_posix())
+                _copy(source, destination / inner)
+                copied.append(f"{folder}/{inner}")
+            if extra_files:
+                result.supplemented.append(package["name"])
+            if copied:
+                result.copied_files += len(copied)
+                result.copied_packages += 1
+                note = "（補う文を含む。配布元から取得）" if extra_files else ""
+                index.append(f"{heading}: {', '.join(copied)}{note}")
+            else:
+                result.missing.append(package["name"])
+                index.append(f"{heading}: （ライセンス文なし）")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "INDEX.txt").write_text("\n".join(index) + "\n", encoding="utf-8")
+    return result
+
+
+# --- npm の部品 --------------------------------------------------------------------------------
+
+
+def collect_npm(lock_path: Path) -> list[dict[str, Any]]:
+    """package-lock.json の、本番の依存（開発用ではないもの）を読む。
+
+    Returns:
+        部品ごとの辞書（名前の順）。キーは、name・version・license・source（npm のページ）。
+    """
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    packages: list[dict[str, Any]] = []
+    for path, entry in lock.get("packages", {}).items():
+        if not path or entry.get("dev"):
+            continue
+        name = entry.get("name") or path.rsplit("node_modules/", 1)[-1]
+        version = entry["version"]
+        packages.append(
+            {
+                "name": name,
+                "version": version,
+                "license": entry.get("license", ""),
+                "source": f"https://www.npmjs.com/package/{name}/v/{version}",
+            }
+        )
+    return sorted(packages, key=lambda p: (p["name"], p["version"]))
+
+
+# --- Ubuntu の部品 -----------------------------------------------------------------------------
+
+_LICENSE_LINE: Final = re.compile(r"^License:\s*(\S.*?)\s*$")
+
+
+def _dpkg_installed(status_path: Path) -> list[tuple[str, str, str]]:
+    """dpkg の状態のファイルから、導入済みの (名前, 版, 配布の区分) を読む。
+
+    配布の区分（component）は、Section の「/」の左側。Ubuntu の配布の索引（Packages）は、main 以外の
+    区分を「universe/libs」のように前に付け、main は付けない。Section が無ければ空。
+    """
+    installed: dict[str, tuple[str, str]] = {}
+    for paragraph in status_path.read_text(encoding="utf-8", errors="replace").split("\n\n"):
+        fields = dict(
+            line.split(": ", 1)
+            for line in paragraph.splitlines()
+            if ": " in line and line[0] != " "
+        )
+        if fields.get("Status", "").endswith(" installed") and "Package" in fields:
+            section = fields.get("Section", "")
+            component = section.split("/", 1)[0] if "/" in section else ("main" if section else "")
+            installed.setdefault(fields["Package"], (fields.get("Version", ""), component))
+    return [(name, version, component) for name, (version, component) in sorted(installed.items())]
+
+
+def collect_os(status_path: Path, doc_dir: Path) -> list[dict[str, Any]]:
+    """導入済みの Ubuntu の部品と、copyright ファイルのライセンス名を読む。
+
+    Args:
+        status_path: dpkg の状態のファイル（/var/lib/dpkg/status）。
+        doc_dir: copyright ファイルの置き場（/usr/share/doc）。
+
+    Returns:
+        部品ごとの辞書。キーは、name・version・component（配布の区分。main など）・
+        licenses（copyright の「License:」の名前）・has_copyright_file・
+        noncommercial_lines（copyright の本文に、非商用に限る語を含む行。
+        読んで確かめるための手がかりで、使うことを非商用に限る意味とは限らない）。
+    """
+    packages: list[dict[str, Any]] = []
+    for name, version, component in _dpkg_installed(status_path):
+        copyright_file = doc_dir / name / "copyright"
+        text = ""
+        if copyright_file.is_file():
+            text = copyright_file.read_text(encoding="utf-8", errors="replace")
+        licenses: list[str] = []
+        for line in text.splitlines():
+            match = _LICENSE_LINE.match(line)
+            if match and match.group(1) not in licenses:
+                licenses.append(match.group(1))
+        packages.append(
+            {
+                "name": name,
+                "version": version,
+                "component": component,
+                "licenses": licenses,
+                "has_copyright_file": copyright_file.is_file(),
+                "noncommercial_lines": [
+                    line.strip()[:200] for line in text.splitlines() if _NONCOMMERCIAL.search(line)
+                ],
+            }
+        )
+    return packages
+
+
+# --- uv.lock -----------------------------------------------------------------------------------
+
+_PYPI_REGISTRY: Final = "https://pypi.org/simple"
+
+
+def _source_url(package: dict[str, Any]) -> str:
+    """ロックファイルの部品の配布元から、利用者が開ける入手先の URL を作る。"""
+    source = package.get("source", {})
+    name, version = package["name"], package["version"]
+    if source.get("registry") == _PYPI_REGISTRY:
+        return f"https://pypi.org/project/{name}/{version}/"
+    if "registry" in source:
+        return f"{source['registry']}/{canonical_name(name)}/"
+    return str(source)
+
+
+def lock_closure(lock_path: Path, groups: Sequence[str]) -> list[dict[str, Any]]:
+    """uv.lock から、本体の依存と、選んだ依存グループの依存（その先を含む）を、すべて返す。
+
+    環境の条件（マーカー）は評価しない。別の OS 用の版も含む。実際にイメージへ入ったかは、
+    導入済みの部品の一覧と比べて決める（render の「このイメージに入らない部品」）。
+
+    Args:
+        lock_path: uv.lock。
+        groups: 含める依存グループの名前（例: interpreter・generation・conversion）。
+
+    Returns:
+        部品ごとの辞書（名前・版の順）。キーは、name・version・source（入手先の URL）。
+    """
+    lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    entries: list[dict[str, Any]] = lock["package"]
+    root = next(p for p in entries if "virtual" in p.get("source", {}))
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_name.setdefault(canonical_name(entry["name"]), []).append(entry)
+
+    pending = list(root.get("dependencies", []))
+    for group in groups:
+        pending.extend(root.get("dev-dependencies", {}).get(group, []))
+
+    selected: dict[tuple[str, str], dict[str, Any]] = {}
+    while pending:
+        reference = pending.pop()
+        candidates = by_name.get(canonical_name(reference["name"]), [])
+        if "version" in reference:
+            candidates = [c for c in candidates if c["version"] == reference["version"]]
+        for candidate in candidates:
+            key = (canonical_name(candidate["name"]), candidate["version"])
+            if key in selected or candidate is root:
+                continue
+            selected[key] = candidate
+            pending.extend(candidate.get("dependencies", []))
+    return [
+        {"name": p["name"], "version": p["version"], "source": _source_url(p)}
+        for _, p in sorted(selected.items())
+    ]
+
+
+# --- 問題の検査 --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    """一覧の中の、利用者の確認が要る部品。
+
+    Attributes:
+        kind: 「非商用に限る」または「未確認」。
+        area: Python・画面・OS のどれか。
+        name: 部品の名前。
+        version: 版。
+        license: 表記。
+    """
+
+    kind: str
+    area: str
+    name: str
+    version: str
+    license: str
+
+
+_IDENTIFIER: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_~-]{0,39}$")
+_MAX_OS_NAMES: Final = 8
+
+
+def _os_names(package: dict[str, Any]) -> list[str]:
+    """OS の部品の、copyright のライセンス名を、表に出す短い名前の並びにする。
+
+    copyright の「License:」の値は、式や説明の文のことがある。式を名前に分け、名前らしいもの
+    （空白を含まない短いもの）だけを、出てきた順に重ねずに返す。
+    """
+    names: list[str] = []
+    for value in package["licenses"]:
+        for token in _SPLIT.split(value):
+            token = token.strip()
+            if _IDENTIFIER.match(token) and token not in names and token.lower() not in {"with"}:
+                names.append(token)
+    return names
+
+
+def _os_license(package: dict[str, Any]) -> str:
+    """OS の部品の、copyright のライセンス名を、判定に使う 1 つの式にする（全部の値を使う）。"""
+    return " AND ".join(package["licenses"])
+
+
+def _os_judgement(package: dict[str, Any]) -> Judgement:
+    """OS の部品の、「非商用に限るか」を判定する。
+
+    - ライセンスの名前に、非商用に限る語があれば「はい」。
+    - なければ、Ubuntu の main の部品は「いいえ」。main は、自由に再配布できる自由なソフトウェアだけ
+      を入れる区分のため（https://wiki.ubuntu.com/Repositories）。copyright の名前は、Debian 独自の
+      名前が多く、名前だけでは判定しきれない。
+    - main 以外、または区分が分からないときは、名前だけで判定する。
+    """
+    by_name = judge_license(_os_license(package))
+    if by_name.commercial_limit == "はい":
+        return by_name
+    if package.get("component") == "main":
+        return Judgement("いいえ", by_name.attention)
+    return by_name
+
+
+def find_problems(inventory: dict[str, Any]) -> list[Problem]:
+    """集めた結果から、非商用に限る部品と、ライセンスを確認できない部品を見つける。
+
+    Args:
+        inventory: python・os・npm の一覧を持つ辞書。
+
+    Returns:
+        問題の一覧。無ければ空。
+    """
+    problems: list[Problem] = []
+
+    def add(area: str, package: dict[str, Any], text: str) -> None:
+        verdict = judge_license(text).commercial_limit
+        if verdict == "はい":
+            problems.append(
+                Problem("非商用に限る", area, package["name"], package["version"], text)
+            )
+        elif verdict == "未確認":
+            problems.append(Problem("未確認", area, package["name"], package["version"], text))
+
+    for package in inventory["python"]:
+        add("Python", package, package["license"])
+    for package in inventory["npm"]:
+        add("画面", package, package["license"])
+    for package in inventory["os"]:
+        verdict = _os_judgement(package).commercial_limit
+        if verdict == "はい":
+            kind = "非商用に限る"
+        elif verdict == "未確認":
+            kind = "未確認"
+        else:
+            continue
+        problems.append(
+            Problem(kind, "OS", package["name"], package["version"], _os_license(package))
+        )
+    return problems
+
+
+# --- Markdown ----------------------------------------------------------------------------------
+
+
+def _cell(text: str) -> str:
+    """表のセルに入れる文字から、表を壊す文字を除く。"""
+    return text.replace("|", "／").replace("\n", " ").strip()
+
+
+def _row(cells: Iterable[str]) -> str:
+    return "| " + " | ".join(_cell(c) for c in cells) + " |"
+
+
+def _merge_python(packages: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """2 つの環境にある同じ名前・版の部品を、1 行にまとめる（環境は並べる）。"""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for package in packages:
+        key = (canonical_name(package["name"]), package["version"])
+        if key in merged:
+            merged[key]["environments"].append(package["environment"])
+        else:
+            merged[key] = {**package, "environments": [package["environment"]]}
+    return [merged[key] for key in sorted(merged)]
+
+
+def render_components(
+    inventory: dict[str, Any],
+    closure: Sequence[dict[str, Any]] | None,
+    collected_at: str,
+    image: str,
+    supplemented: Iterable[str] = (),
+) -> str:
+    """集めた結果から、docs/licenses-components.md の本文を作る。
+
+    Args:
+        inventory: python・os・npm の一覧を持つ辞書。
+        closure: uv.lock の部品（lock_closure の結果）。入手先の表示と、
+            「このイメージに入らない部品」に使う。
+            None なら、入手先は PyPI のページ、入らない部品の表は空。
+        collected_at: 集めた日（表示する）。
+        image: 集めたイメージの識別子（表示する）。
+        supplemented: 補うライセンス文を同梱した部品の名前。
+
+    Returns:
+        Markdown の文字列。
+    """
+    sources = {(canonical_name(p["name"]), p["version"]): p["source"] for p in (closure or [])}
+    supplemented_names = {canonical_name(n) for n in supplemented}
+    python = _merge_python(inventory["python"])
+    problems = find_problems(inventory)
+    noncommercial = [p for p in problems if p.kind == "非商用に限る"]
+    unconfirmed = [p for p in problems if p.kind == "未確認"]
+
+    lines = [
+        "# 出荷物の部品のライセンスの一覧（全件）",
+        "",
+        "出荷するイメージに入る部品を、メタデータから機械的に集めた一覧です。**このファイルは"
+        "道具（`scripts/license_inventory.py`）が作ります。手で書き換えません。** 集め直す手順は"
+        "[licenses.md](licenses.md)の「一覧の更新」にあります。",
+        "",
+        f"- 集めた日: {collected_at}",
+        f"- 集めたイメージ: {image}",
+        f"- 部品の数: Python {len(python)}・画面 {len(inventory['npm'])}"
+        f"・Ubuntu {len(inventory['os'])}",
+        f"- 非商用に限るライセンスの部品: {len(noncommercial)} 件",
+        f"- ライセンスを確認できなかった部品: {len(unconfirmed)} 件",
+        "",
+        "「非商用に限るか」は、ライセンスの名前だけで判定した結果です。「いいえ」は、名前が既知の"
+        "業務で使える種類に当たり、非商用に限る語（NC・Non-Commercial・research only）を含まない"
+        "ことを示します。法的な判断ではありません。",
+        "",
+        "## Python（イメージの 2 つの環境）",
+        "",
+        "環境の「サーバー」は `/opt/venv`（アプリサーバーと 2 つのワーカー）、「変換」は"
+        "`/opt/conversion-venv`（翻訳モデルの変換）です。",
+        "",
+        "| 名前 | 版 | ライセンス（メタデータの表記） | 入手先 | 環境 | 非商用に限るか"
+        " | ライセンス文の同梱 | 注意 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for package in python:
+        judgement = judge_license(package["license"])
+        key = (canonical_name(package["name"]), package["version"])
+        count = len(package["license_files"])
+        if count and key[0] in supplemented_names:
+            bundled = f"あり（{count} 件）。補う文を追加で同梱"
+        elif count:
+            bundled = f"あり（{count} 件）"
+        elif key[0] in supplemented_names:
+            bundled = "部品に無い。補う文を同梱"
+        else:
+            bundled = "なし"
+        notes = [judgement.attention] if judgement.attention else []
+        if package["bundled_libraries"]:
+            notes.append("共有ライブラリを同梱（下の表）")
+        lines.append(
+            _row(
+                [
+                    package["name"],
+                    package["version"],
+                    package["license"] or "（表記なし）",
+                    sources.get(
+                        key, f"https://pypi.org/project/{package['name']}/{package['version']}/"
+                    ),
+                    "・".join(sorted(set(package["environments"]))),
+                    judgement.commercial_limit,
+                    bundled,
+                    "。".join(notes),
+                ]
+            )
+        )
+
+    lines += [
+        "",
+        "## 画面（npm の本番の依存）",
+        "",
+        "画面のビルドに取り込まれる依存です。ライセンス文は、ビルドが"
+        " `licenses/frontend.txt` に書き出します。",
+        "",
+        "| 名前 | 版 | ライセンス | 入手先 | 非商用に限るか | 注意 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for package in inventory["npm"]:
+        judgement = judge_license(package["license"])
+        lines.append(
+            _row(
+                [
+                    package["name"],
+                    package["version"],
+                    package["license"] or "（表記なし）",
+                    package["source"],
+                    judgement.commercial_limit,
+                    judgement.attention,
+                ]
+            )
+        )
+
+    lines += [
+        "",
+        "## Ubuntu 24.04 の部品",
+        "",
+        "イメージの土台（ubuntu:24.04）と、apt で入れた部品の全件です。ライセンスは、"
+        "各部品の copyright ファイル（イメージの `/usr/share/doc/<名前>/copyright`）の"
+        "「License:」の名前です。名前は Debian 独自の書き方が多く、式や説明の文も混ざるため、"
+        "名前らしいものだけを出します。「非商用に限るか」は、名前に非商用に限る語が無く、"
+        "かつ配布の区分が main（自由に再配布できる自由なソフトウェアだけを入れる区分）なら"
+        "「いいえ」にします。",
+        "",
+        "### Ubuntu 24.04 の部品の一覧",
+        "",
+        "| 名前 | 版 | ライセンス（copyright の表記。名前らしいものだけ） | 配布の区分"
+        " | 入手先 | 非商用に限るか | 注意 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for package in inventory["os"]:
+        names = _os_names(package)
+        shown = "、".join(names[:_MAX_OS_NAMES]) + (" ほか" if len(names) > _MAX_OS_NAMES else "")
+        judgement = _os_judgement(package)
+        lines.append(
+            _row(
+                [
+                    package["name"],
+                    package["version"],
+                    shown or "（記載なし）",
+                    package.get("component") or "（不明）",
+                    f"https://packages.ubuntu.com/noble/{package['name']}",
+                    judgement.commercial_limit,
+                    judgement.attention,
+                ]
+            )
+        )
+
+    flagged = [p for p in inventory["os"] if p.get("noncommercial_lines")]
+    lines += [
+        "",
+        "### copyright に「非商用」に類する語がある部品",
+        "",
+        "copyright の本文に、非商用に限る語を含む行がある部品です。語があることは、"
+        "使うことを非商用に限るという意味とは限りません。行を読んで確かめた結果は、"
+        "[licenses.md](licenses.md)にあります。",
+        "",
+        "| 部品 | 行 |",
+        "|---|---|",
+    ]
+    for package in flagged:
+        for line in package["noncommercial_lines"]:
+            lines.append(_row([package["name"], line]))
+    if not flagged:
+        lines.append("| （なし） | |")
+
+    with_libraries = [p for p in python if p["bundled_libraries"]]
+    lines += [
+        "",
+        "## 部品に同梱された共有ライブラリ",
+        "",
+        "Python の部品の wheel が、自分の中に同梱している共有ライブラリです。"
+        "この道具は、共有ライブラリのライセンスを判定しません（名前だけを一覧にします）。"
+        "配布するときは、ここにある部品を再評価します（[licenses.md](licenses.md)）。",
+        "",
+        "| 部品 | 同梱の共有ライブラリ |",
+        "|---|---|",
+    ]
+    for package in with_libraries:
+        lines.append(
+            _row(
+                [f"{package['name']} {package['version']}", "、".join(package["bundled_libraries"])]
+            )
+        )
+
+    installed = {(canonical_name(p["name"]), p["version"]) for p in python}
+    not_installed = [
+        p for p in (closure or []) if (canonical_name(p["name"]), p["version"]) not in installed
+    ]
+    lines += [
+        "",
+        "## このイメージに入らない部品",
+        "",
+        "`uv.lock` にあるが、このイメージ（Linux）には入らない版です（別の OS 用の版など）。"
+        "環境の条件で外れます。",
+        "",
+        "| 名前 | 版 | 入手先 |",
+        "|---|---|---|",
+    ]
+    for package in not_installed:
+        lines.append(_row([package["name"], package["version"], package["source"]]))
+    if not not_installed:
+        lines.append("| （なし） | | |")
+
+    return "\n".join(lines) + "\n"
+
+
+# --- コマンド ----------------------------------------------------------------------------------
+
+
+def _environments(values: Sequence[str]) -> list[tuple[str, Path]]:
+    """`呼び名=フォルダー` の並びを読む。"""
+    result: list[tuple[str, Path]] = []
+    for value in values:
+        label, _, directory = value.partition("=")
+        if not label or not directory:
+            raise SystemExit(f"--environment は 呼び名=フォルダー の形で指定してください: {value}")
+        result.append((label, Path(directory)))
+    return result
+
+
+def _read_json(path: str) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _write_json(path: str, value: Any) -> None:
+    Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="出荷物の部品のライセンスを集めて、一覧にする")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    python = commands.add_parser("collect-python", help="導入済みの Python の部品を読む")
+    python.add_argument(
+        "--environment", action="append", required=True, metavar="呼び名=フォルダー"
+    )
+    python.add_argument("--output", required=True)
+
+    os_parser = commands.add_parser("collect-os", help="導入済みの Ubuntu の部品を読む")
+    os_parser.add_argument("--dpkg-status", default="/var/lib/dpkg/status")
+    os_parser.add_argument("--doc-dir", default="/usr/share/doc")
+    os_parser.add_argument("--output", required=True)
+
+    npm = commands.add_parser("collect-npm", help="package-lock.json の本番の依存を読む")
+    npm.add_argument("--lock", required=True)
+    npm.add_argument("--output", required=True)
+
+    bundle = commands.add_parser("bundle", help="Python の部品のライセンス文を集める")
+    bundle.add_argument(
+        "--environment", action="append", required=True, metavar="呼び名=フォルダー"
+    )
+    bundle.add_argument("--output", required=True)
+    bundle.add_argument("--supplement")
+    bundle.add_argument(
+        "--strict", action="store_true", help="ライセンス文が無い部品があれば失敗する"
+    )
+
+    for name in ("render", "check"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--python", required=True)
+        sub.add_argument("--os", required=True)
+        sub.add_argument("--npm", required=True)
+        if name == "render":
+            sub.add_argument("--uv-lock")
+            sub.add_argument("--group", action="append", default=[])
+            sub.add_argument("--supplement")
+            sub.add_argument("--collected-at", required=True)
+            sub.add_argument("--image", required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """コマンドを実行して、終了コードを返す。"""
+    args = _build_parser().parse_args(argv)
+    if args.command == "collect-python":
+        packages: list[dict[str, Any]] = []
+        for label, site in _environments(args.environment):
+            packages.extend(collect_python(site, label))
+        _write_json(args.output, packages)
+        return 0
+    if args.command == "collect-os":
+        _write_json(args.output, collect_os(Path(args.dpkg_status), Path(args.doc_dir)))
+        return 0
+    if args.command == "collect-npm":
+        _write_json(args.output, collect_npm(Path(args.lock)))
+        return 0
+    if args.command == "bundle":
+        supplement = Path(args.supplement) if args.supplement else None
+        result = bundle_licenses(_environments(args.environment), Path(args.output), supplement)
+        sys.stdout.write(
+            f"ライセンス文を集めました: 部品 {result.copied_packages} 件"
+            f"・ファイル {result.copied_files} 件"
+            f"（補う文を使った部品 {len(result.supplemented)} 件）\n"
+        )
+        for name in result.missing:
+            sys.stderr.write(f"ライセンス文がありません: {name}\n")
+        return 1 if (args.strict and result.missing) else 0
+
+    inventory = {
+        "python": _read_json(args.python),
+        "os": _read_json(args.os),
+        "npm": _read_json(args.npm),
+    }
+    if args.command == "check":
+        problems = find_problems(inventory)
+        for problem in problems:
+            sys.stdout.write(
+                f"{problem.kind}: {problem.area} {problem.name} {problem.version}"
+                f"（{problem.license or '表記なし'}）\n"
+            )
+        sys.stdout.write(f"問題のある部品: {len(problems)} 件\n")
+        return 1 if problems else 0
+
+    closure = lock_closure(Path(args.uv_lock), args.group) if args.uv_lock else None
+    supplemented = (
+        [p.name for p in Path(args.supplement).iterdir() if p.is_dir()] if args.supplement else []
+    )
+    sys.stdout.write(
+        render_components(inventory, closure, args.collected_at, args.image, supplemented)
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

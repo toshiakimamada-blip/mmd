@@ -514,6 +514,8 @@ docker compose build --pull --build-arg APT_REFRESH="$(date +%s)"     # 更新�
 
 初回の確認の結果と、見つけた指摘への対応は、[vulnerabilities.md](vulnerabilities.md) にあります。
 
+部品と AI モデルのライセンスの一覧は、[licenses.md](licenses.md) にあります。依存の版を上げたとき、イメージを作り直したあとは、`scripts/collect-licenses.sh` で一覧を作り直します（手順は licenses.md の「一覧の更新」）。
+
 ## 起動の順序
 
 起動の順序と、止まったあとの復旧の決めです。

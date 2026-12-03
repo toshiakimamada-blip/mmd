@@ -1,0 +1,114 @@
+NOTICE（第三者の部品と AI モデルの表示）
+
+会議通訳アプリは、次の AI モデルと部品を使っています。このファイルは、それぞれが求める
+著作権・ライセンス・出典の表示をまとめたものです。アプリのイメージにも同梱しています
+（アプリを起動して、ブラウザーで http://localhost:3001/licenses/NOTICE.txt を開くと読めます）。
+
+ライセンスの全文は、イメージの /licenses/ にあります（上と同じ場所です）。
+- /licenses/README.txt        この場所の案内
+- /licenses/frontend.txt      画面に取り込んだ部品のライセンス文
+- /licenses/python/INDEX.txt  Python の部品のライセンス文の一覧と、各ファイルの場所
+- /licenses/models/           AI モデルと、同梱のモデルのライセンス文
+部品の名前・版・ライセンス・入手先の一覧は、リポジトリの docs/licenses-components.md にあります。
+業務で使えるかどうかの確認事項は、docs/licenses.md にあります。
+
+この表示は、部品の配布元が公開している文面を写したものです。法的な判断ではありません。
+
+======================================================================
+1. AI モデル（アプリが起動のときに、配布元から入手します）
+======================================================================
+
+----------------------------------------------------------------------
+1-1. 文字起こし: Whisper small.en
+----------------------------------------------------------------------
+- 使うファイル: CTranslate2 の形式に変換されたもの（SYSTRAN の配布）
+- 入手先: https://huggingface.co/Systran/faster-whisper-small.en
+  （版 d1d751a5f8271d482d14ca55d9e2deeebbae577f）
+- 元のモデル: OpenAI の Whisper small.en（https://huggingface.co/openai/whisper-small.en）
+- 変換: SYSTRAN が、元のモデルを CTranslate2 の形式（16 ビット浮動小数点数）へ変換して配布しています。
+  配布元の説明: "This repository contains the conversion of openai/whisper-small.en
+  to the CTranslate2 model format."
+- ライセンス: MIT License
+  - 配布元（SYSTRAN）の表示: license: mit
+  - OpenAI の Whisper の README: "Whisper's code and model weights are released under the MIT License."
+    （https://github.com/openai/whisper）
+  - 注意: 元のモデルの Hugging Face のモデルカードは、license: apache-2.0 と表示しています。
+    表示が分かれていることは、docs/licenses.md の確認事項に挙げています。
+- 著作権表示: Copyright (c) 2022 OpenAI
+- ライセンス文: /licenses/models/whisper-LICENSE.txt（OpenAI の Whisper の LICENSE）
+
+----------------------------------------------------------------------
+1-2. 翻訳: FuguMT（英語から日本語）
+----------------------------------------------------------------------
+- 作者: Satoshi Takahashi（Hugging Face の組織名 staka）
+- 入手先: https://huggingface.co/staka/fugumt-en-ja
+  （版 fbb91252110cf97d90291eb808629ab0b10f7928）
+- 作者のページ: https://github.com/s-taka/fugumt
+- ライセンス: Creative Commons Attribution-ShareAlike 4.0 International（CC BY-SA 4.0）
+  https://creativecommons.org/licenses/by-sa/4.0/
+  - 配布元のモデルカードの表示: license: cc-by-sa-4.0
+  - 作者のページ: 『「FuguMT model ver.202011.1」のライセンスはCC BY-SA 4.0です。fine tuningを行う場合も
+    本モデルのライセンスに従った取扱いをお願いいたします。』
+- 作者の依頼（出典）: 『出典を書く際はBlogのURL記載またはリンクをお願いします。』
+  https://staka.jp/wordpress/
+- 作者の記載（目的と免責）: 『本モデルは研究用を目的に公開しています。作者（Satoshi Takahashi）は本モデルの
+  動作を保証せず、本モデルを使用して発生したあらゆる結果について一切の責任を負いません。』
+  この記載を業務で使ってよいかは、docs/licenses.md の確認事項に挙げています。
+- 変更したこと: 配布元のファイル（PyTorch の形式）を、アプリが入手したあとに、CTranslate2 の形式へ
+  変換し、8 ビット整数へ量子化しています（docs/models.md）。変換後のファイルは、利用者の PC の
+  名前付きボリューム（モデル置き場）にだけあり、配布していません。
+- 翻訳モデルを共有（配布）するときの CC BY-SA 4.0 の条件は、docs/licenses.md に書いています。
+
+----------------------------------------------------------------------
+1-3. 要約と質問: Qwen3-4B
+----------------------------------------------------------------------
+- 作者: Qwen（Alibaba Cloud）
+- 入手先: https://huggingface.co/Qwen/Qwen3-4B-GGUF
+  （版 bc640142c66e1fdd12af0bd68f40445458f3869b。使うファイルは Qwen3-4B-Q4_K_M.gguf）
+- ライセンス: Apache License 2.0（配布元の表示: license: apache-2.0）
+- 著作権表示: Copyright 2025 Alibaba Cloud
+- ライセンス文: /licenses/models/qwen3-4b-LICENSE.txt
+- 変更したこと: なし。配布元が 4 ビットに量子化して配布しているファイルを、そのまま使っています。
+
+======================================================================
+2. イメージに同梱された、音声と文章の部品の主なもの
+======================================================================
+部品ごとのライセンス文は、/licenses/ にあります。
+
+- Silero VAD（音声の区切りの検出モデル）
+  faster-whisper の wheel が、ONNX 形式のモデル（faster_whisper/assets/silero_vad_v6.onnx）を
+  同梱しています。MIT License。Copyright (c) 2020-present Silero Team
+  https://github.com/snakers4/silero-vad
+  ライセンス文: /licenses/models/silero-vad-LICENSE.txt
+- faster-whisper（MIT License。Copyright (c) 2023 SYSTRAN）
+  https://github.com/SYSTRAN/faster-whisper
+- CTranslate2（MIT License。Copyright (c) 2018- SYSTRAN。Copyright (c) 2019- The OpenNMT Authors）
+  https://github.com/OpenNMT/CTranslate2
+  wheel に、GCC の OpenMP の実行時ライブラリ（libgomp）が同梱されています。
+- llama-cpp-python（MIT License。Copyright (c) 2023 Andrei Betlen）
+  https://github.com/abetlen/llama-cpp-python
+  イメージの中で、ソースから組み立てます。組み立てた共有ライブラリ（libllama・libggml）は、
+  llama.cpp（MIT License。Copyright (c) 2023-2026 The ggml authors）です。
+  https://github.com/ggml-org/llama.cpp
+- ONNX Runtime（MIT License。Microsoft）。ライセンス文と第三者の表示は、wheel の中の
+  onnxruntime/LICENSE と onnxruntime/ThirdPartyNotices.txt にあります。
+- SentencePiece・tokenizers・flatbuffers（Apache License 2.0）。
+- PyTorch の CPU 版（BSD-3-Clause・Apache-2.0 など）と transformers（Apache License 2.0）。
+  翻訳モデルの変換のときだけ使います。
+- PyAV（av。BSD-3-Clause）。wheel に、FFmpeg と、その依存の共有ライブラリ（libx264・libx265・
+  libgnutls・libgmp など）が同梱されています。同梱の FFmpeg 自身のライセンスの表示は
+  "LGPL version 3 or later" です。同梱の libx264・libx265 は、上流の公開元が GNU GPL で
+  公開している部品です。wheel には、FFmpeg とこれらのライセンス文は入っていません。
+  配布するときは再評価が要ります（docs/licenses.md）。
+
+======================================================================
+3. 画面（ブラウザーで動く部分）
+======================================================================
+画面のビルドに取り込まれた部品（react・react-dom・react-router・scheduler。いずれも MIT License）の
+ライセンス文は、/licenses/frontend.txt にあります。
+
+======================================================================
+4. 土台の OS（Ubuntu 24.04）
+======================================================================
+イメージの土台は Ubuntu 24.04 です。各部品の著作権とライセンスの表示は、イメージの
+/usr/share/doc/<部品の名前>/copyright にあります。

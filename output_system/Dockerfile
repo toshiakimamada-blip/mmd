@@ -161,6 +161,21 @@ RUN /opt/uv-venv/bin/uv sync --locked --no-default-groups --group interpreter --
 RUN UV_PROJECT_ENVIRONMENT=/opt/conversion-venv \
     /opt/uv-venv/bin/uv sync --locked --no-default-groups --only-group conversion --no-install-project
 
+# 2 つの環境の Python の部品の、ライセンス文を 1 か所（/licenses/python）へ集める。実行する段へ同梱する
+# ための準備。MIT・Apache-2.0・BSD などは、ソフトウェアの写しにライセンス文を付けることを求めるため、
+# 部品の導入先（site-packages）の奥に散らばったままにせず、読める場所にまとめる。
+# --strict: ライセンス文が無く、補う文も無い部品があれば、ビルドを失敗させる（黙って足りないまま出荷しない）。
+#   補う文は licenses/supplement/<部品の名前>/ に置く（出どころは同じ場所の SOURCE.txt）。
+# python3 -I: 標準ライブラリだけを使う道具のため、環境の影響を受けない形で実行する。
+# 部品の依存を足したり版を上げたあとも、この段が同梱の過不足を見つける。ここより上の層は使い回される。
+COPY scripts/license_inventory.py /build/license_inventory.py
+COPY licenses/supplement /build/licenses-supplement
+RUN python3 -I /build/license_inventory.py bundle --strict \
+      --environment server=/opt/venv/lib/python3.12/site-packages \
+      --environment conversion=/opt/conversion-venv/lib/python3.12/site-packages \
+      --supplement /build/licenses-supplement \
+      --output /licenses/python
+
 # ---------------------------------------------------------------------------
 # 実行する段。
 # ---------------------------------------------------------------------------
@@ -199,6 +214,17 @@ COPY backend/src /app/src
 # アプリに同梱する設定ファイル（調整値と AI モデルの定義）。置き場は MMD_CONFIG_DIR。
 COPY config /app/config
 COPY --from=frontend-build /build/dist /app/static
+# 著作権とライセンスの表示。アプリサーバーが、画面のファイルと同じ仕組みで /licenses/ として配る
+# （ブラウザーで http://localhost:3001/licenses/NOTICE.txt を開ける）。
+#   NOTICE.txt・README.txt: リポジトリのファイル。NOTICE は、拡張子の無い名前だと、ブラウザーが
+#     表示せずに保存を始めるため、.txt を付けて置く。
+#   frontend.txt: 画面のビルド（Vite）が、上の dist に書き出したもの（/app/static/licenses/frontend.txt）。
+#   python/: backend-build の段が集めた、Python の部品のライセンス文（すべて .txt）。
+#   models/: AI モデルと同梱の音声の区切りのモデルのライセンス文。
+COPY NOTICE /app/static/licenses/NOTICE.txt
+COPY licenses/README.txt /app/static/licenses/README.txt
+COPY licenses/models /app/static/licenses/models
+COPY --from=backend-build /licenses/python /app/static/licenses/python
 
 # PYTHONPATH: アプリのコードの場所（アプリは、パッケージとしては入れない）。
 # PYTHONDONTWRITEBYTECODE: 読み取り専用のコードの置き場へ、コンパイルの結果を書こうとしない。

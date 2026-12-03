@@ -1,0 +1,9 @@
+このフォルダーの LICENSE は、配布元のリポジトリの同じ版から取得した、ctranslate2 のライセンス文です。
+ctranslate2 の wheel（PyPI）には、ライセンス文のファイルが入っていないため、補っています。
+
+部品: ctranslate2 4.8.3（ライセンス: MIT。PyPI のメタデータの表記）
+取得元: https://raw.githubusercontent.com/OpenNMT/CTranslate2/v4.8.3/LICENSE
+配布元のリポジトリ: https://github.com/OpenNMT/CTranslate2
+版: タグ v4.8.3
+取得日: 2026-12-03
+SHA-256（LICENSE）: 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb
