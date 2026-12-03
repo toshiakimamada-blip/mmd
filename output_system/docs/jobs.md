@@ -140,6 +140,8 @@ sequenceDiagram
 
 ### 会議中に質問を作ったときの測定
 
+同じ場面を、アプリサーバーを通さずに、2 つのワーカーを直接動かして測る道具が、測定ハーネスの `backend/test/measure/measure_concurrent.py` です（字幕の遅れの推移・質問の作成時間・合計メモリを、配分と並べて出します。会議中の割り当てを変えた比べと、ほかの会議の要約が動いている間に会議を始める場面も、同じコマンドで測れます。使い方は [backend/test/measure/README.md](../backend/test/measure/README.md)）。下の測定（2026-11-13）は、出荷するコンテナへ HTTP と WebSocket でつなぐ、次の道具で行いました。
+
 測定道具は `backend/test/measure/measure_question_during_meeting.py`（使い方は先頭の説明）。出荷するコンテナ（本物のモデル）へつなぎ、英語の音声（約 11 秒の短い音声を繰り返し）を実際の速さで送り、開始から 60 秒後に質問を 1 回依頼します。通訳ワーカーは 6 スレッド、生成ワーカーの nice 値は 10 のままで、会議中の生成ワーカーのスレッド数だけを、環境変数 `MMD_TUNING_GENERATION_CPU_THREADS_DURING_MEETING` で変えました。測っている間は、開発環境（AI エージェントのコンテナ）で、ほかの重い処理を動かしていません。Windows 側で動いていたものは、確かめていません。
 
 字幕の遅れは、単調増加時計へ換算して求めます。この PC の WSL2 は、壁時計が単調増加時計より毎分約 2 秒進むことがあるためです。生成ワーカーの CPU は、コンテナの中の `/proc` から 0.5 秒ごとに記録します（`backend/test/measure/sample_process_cpu.py`）。

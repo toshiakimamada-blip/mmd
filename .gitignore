@@ -22,6 +22,8 @@ gaido_features.json
 # --- 実装コード（output_system）---
 # 上にある gaido 管理の `tools/` が output_system/tools/ にも当たるため、除外を打ち消す。
 !/output_system/tools/
+# 見本の音声。公開のリポジトリに置かず、取得と変換の手順（output_system/samples/README.md）だけを置く
+output_system/samples/*.wav
 # 依存パッケージと仮想環境
 node_modules/
 .venv/

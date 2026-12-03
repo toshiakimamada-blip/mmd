@@ -35,21 +35,17 @@
 
 ### 字幕の遅れとメモリの測定
 
-`backend/` で、次を実行します（`uv run` の代わりに `.venv/bin/python` でもよい）。結果は標準出力に出ます。
+測定ハーネスの `measure_interpreter.py` で測ります。使い方と引数、出力の読み方は、[backend/test/measure/README.md](../backend/test/measure/README.md) にあります。`backend/` で、次を実行します（`uv run` の代わりに `.venv/bin/python` でもよい）。結果は標準出力に出ます。
 
 ```bash
 uv run python test/measure/measure_interpreter.py \
-    --models-dir /tmp/mmd-models --speech /tmp/jfk.flac --repeat 6
+    --models-dir /tmp/mmd-models --speech ../samples/nasa-podcast-ep180-excerpt.wav \
+    --repeat 1 --subtitles-out /tmp/subtitles.jsonl
 ```
 
-| 引数 | 意味 |
-|---|---|
-| `--repeat` | 音声を繰り返す回数 |
-| `--gap` | 音声の間の無音（秒、既定 1.5）。0 にすると、つなげた音声が上限（5 秒）で区切られる場面を作れる |
-| `--speed` | 送る速さ（既定 1 = 実際の速さ）。3 にすると、処理が追いつかない場面を作れる |
-| `--utterance-max` `--end-silence` `--transcription-beam` `--translation-beam` `--threads` | 調整値を、実行の間だけ変える |
+出力は、字幕ごとの JSON 行（英語の原文・日本語訳・段ごとの時間・字幕の遅れ）と、段ごとの集計の表（中央値・95 パーセンタイル・最大・配分を超えた件数）、10 秒を超えた字幕の件数、処理を待つ音声の最大、ワーカーの常駐メモリ（配分との比べ方つき）、ワーカーが数えた「外へ通信しようとした回数」です。実時間で流す（既定）か、`--fast` で最速で流すかを選べます。
 
-出力は、字幕ごとの段別の時間の表、遅れの平均と最大、処理を待つ音声の最大、ワーカーの常駐メモリ、PC の使えるメモリ（`MemAvailable`）の変化、ワーカーが数えた「外へ通信しようとした回数」です。
+次の測定結果（2026-10-28）は、この道具に作り替える前の版で測りました。音声は、権利を確かめていない英語の演説（`jfk.flac`）です。見本の音声での測定結果は、`ai_generated/reports/` のレポートにあります。
 
 ## 測定結果（2026-10-28）
 

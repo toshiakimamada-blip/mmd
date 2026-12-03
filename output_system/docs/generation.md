@@ -110,19 +110,25 @@ llama.cpp は、UNIX ドメイン以外のソケットも 32 ビットの呼び�
 
 ### 作成時間とメモリの測定
 
-`backend/` で、次を実行します。結果は標準出力に出ます。
+測定ハーネスの `measure_generation.py` で測ります。使い方と引数、出力の読み方は、[backend/test/measure/README.md](../backend/test/measure/README.md) にあります。`backend/` で、次を実行します。結果は標準出力に出ます。
 
 ```bash
-uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models
-# 2 時間分の字幕でも測る（約 45 分かかる）
+# 見本の字幕（見本の音声から作った 116 件）で測る
 uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
-    --long-lines 1500 --threads 4
-# 会議中の割り当て（スレッド数と優先度を減らす）で、質問だけを測る（約 3 分）
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl
+# 2 時間分の字幕でも測る（約 30〜45 分かかる）
+python3 -I ../samples/make_long_subtitles.py \
+    ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl /tmp/long.jsonl --lines 2320
 uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
-    --meeting --questions-only --threads 4
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl --long-subtitles /tmp/long.jsonl --threads 4
+# ブロックの大きさを変えて比べる
+uv run python test/measure/measure_generation.py --models-dir /tmp/mmd-models \
+    --subtitles ../samples/nasa-podcast-ep180-excerpt.subtitles.jsonl --block-chars 2000,4000,8000
 ```
 
-字幕は `test/meeting_subtitles.py` の英語の会議（実際の会議の記録ではない）です。出力は、起動の時間、質問（会議中）の作成時間、要約の作成時間（中間メモ 1 つあたり・統合）、質問（会議後で要約あり）の作成時間、ワーカーの常駐メモリの最大、停止後の PC 全体の空きメモリです。測っている間は、ほかの重い処理（pytest 全体など）を動かさないでください。文章生成の速さは CPU の空きに強く左右されます。
+出力は、起動の時間、質問（会議中の場面）の作成時間、要約の作成時間（ブロックごとの時間・統合・合計。会議の長さの 4 分の 1 との比べつき）、質問（会議後で要約あり）の作成時間、生成ワーカーの常駐メモリの最大（配分との比べつき）、要約と質問の文面です。`--subtitles` を省くと、`test/meeting_subtitles.py` の英語の会議（実際の会議の記録ではない）で測ります。測っている間は、ほかの重い処理（pytest 全体など）を動かさないでください。文章生成の速さは CPU の空きに強く左右されます。
+
+次の測定結果（2026-11-04）は、この道具に作り替える前の版で、`test/meeting_subtitles.py` の字幕を使って測りました。見本の音声から作った字幕での測定結果は、`ai_generated/reports/` のレポートにあります。
 
 ## 測定結果
 

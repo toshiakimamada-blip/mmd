@@ -23,3 +23,7 @@ docker logs toshiakimamada-blip-mmd-output-system 2>&1 | python3 -I tools/summar
 # output_system/ で実行する。restore の前に、アプリのコンテナを止めておく
 docker compose run --rm --no-deps -T --entrypoint python3 app -I - inspect < tools/update_backup.py
 ```
+
+## 測定ハーネス
+
+通訳ワーカーと生成ワーカーの性能を、開発環境で測る道具は、`tools/` ではなく `backend/test/measure/` にあります。ワーカーのクライアントを直接使い、`backend/` の Python の環境（faster-whisper と llama-cpp-python が入っている `uv run`）で動かすためです。標準ライブラリだけで動く、この `tools/` の道具とは、動かす環境が違います。使い方は `../backend/test/measure/README.md` にあります。
