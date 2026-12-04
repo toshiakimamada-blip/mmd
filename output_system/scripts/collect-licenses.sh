@@ -18,8 +18,11 @@
 #
 # 終了コード
 #   0  一覧を作った（--check のときは、問題が無い）
-#   1  非商用に限るライセンスの部品、または確認できない部品がある（一覧は作る。--check は作らない）
-#   2  集められなかった（イメージが無い・docker の失敗）
+#   1  非商用に限るライセンスの部品、確認できない部品、本文に非商用に類する語があり読んだ記録が
+#      無い部品のどれかがある（一覧は作る。--check は作らない）
+#   2  集められなかった（イメージが無い・docker の失敗）。または、uv.lock にあり、マーカー
+#      （環境の条件）以外の理由でイメージに無い部品がある（一覧がイメージの中身を映していない。
+#      一覧は作らない）
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,8 +52,15 @@ fail() {
 }
 
 # イメージの中の Python で、道具を動かす。標準出力に結果の JSON が出る。
+# -v /var/lib/mmd/records -v /var/lib/mmd/models: docker compose run は、既定で、サービスの名前付き
+#   ボリューム（記録とモデル）をつなぐ。この道具は、部品のメタデータを読むだけで、記録にもモデルにも
+#   触れない。同じ置き場へ、中身が空の匿名ボリュームを重ねて、本物の記録とモデルをつながない
+#   （匿名ボリュームは --rm で消える。実測で、置き場が空になり、名前付きボリュームが増減しないことを
+#   確かめた）。置き場は docker-compose.yml の volumes と同じ（テストが食い違いを見つける）。
 in_image() {
-  (cd "${root}" && docker compose run --rm --no-deps -T --entrypoint python app - "$@" <"${tool}")
+  (cd "${root}" && docker compose run --rm --no-deps -T \
+    -v /var/lib/mmd/records -v /var/lib/mmd/models \
+    --entrypoint python app - "$@" <"${tool}")
 }
 
 image="$(cd "${root}" && docker compose config --images | head -n 1)"
@@ -76,7 +86,10 @@ python3 -I "${tool}" collect-npm --lock "${root}/frontend/package-lock.json" \
 
 status=0
 python3 -I "${tool}" check --python "${tmp}/python.json" --os "${tmp}/os.json" \
-  --npm "${tmp}/npm.json" >&2 || status=$?
+  --npm "${tmp}/npm.json" --uv-lock "${root}/backend/uv.lock" \
+  --group interpreter --group generation --group conversion >&2 || status=$?
+# 終了コード 2 は、uv.lock の部品が、マーカー以外の理由でイメージに無いこと。一覧を作らずに止める。
+[ "${status}" -ne 2 ] || fail "uv.lock の部品が、マーカー以外の理由でイメージに入っていません（上の出力）"
 
 if [ "${check_only}" -eq 1 ]; then
   exit "${status}"

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from license_fakes import make_dist
+
 TOOL_PATH = Path(__file__).resolve().parents[3] / "scripts" / "license_inventory.py"
 
 
@@ -27,35 +29,6 @@ def load_tool():
 
 
 tool = load_tool()
-
-
-def make_dist(
-    site: Path,
-    name: str,
-    version: str,
-    metadata: list[str],
-    files: dict[str, str] | None = None,
-) -> None:
-    """偽の導入済みの部品（dist-info と、RECORD に載るファイル）を作る。
-
-    Args:
-        site: site-packages の代わりのフォルダー。
-        name: 部品の名前。
-        version: 版。
-        metadata: METADATA に足す行（`License: MIT` など）。
-        files: site からの相対パス → 内容。RECORD に載せる。
-    """
-    dist_info = site / f"{name.replace('-', '_')}-{version}.dist-info"
-    dist_info.mkdir(parents=True)
-    header = f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
-    (dist_info / "METADATA").write_text(header + "\n".join(metadata) + "\n", encoding="utf-8")
-    record = [f"{dist_info.name}/METADATA,,"]
-    for relative, content in (files or {}).items():
-        path = site / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        record.append(f"{relative},,")
-    (dist_info / "RECORD").write_text("\n".join(record) + "\n", encoding="utf-8")
 
 
 @pytest.fixture
@@ -183,6 +156,38 @@ class TestCollectPython:
         assert packages["alpha-lib"]["bundled_libraries"] == []
 
 
+class TestBundledLibraryRange:
+    def test_should_find_shared_libraries_in_lib_directories_too(self, tmp_path: Path):
+        """
+        【テスト対象】collect_python（bundled_libraries の検出の範囲）
+        【テスト内容】`<名前>.libs/` のほか、`<パッケージ>/lib/`（torch/lib・llama_cpp/lib）と、
+            site-packages 直下の `lib/` に共有ライブラリを置く部品。
+            パッケージ自身の拡張モジュール（`_ext.cpython-312-x86_64-linux-gnu.so`）と、
+            共有ライブラリでないファイル
+        【期待結果】`lib/` の下の共有ライブラリ（`.so`・`.so.1`）の名前を拾う。拡張モジュールと、
+            共有ライブラリでないファイルは拾わない
+        """
+        site = tmp_path / "site-packages"
+        site.mkdir()
+        make_dist(
+            site,
+            "torchlike",
+            "1.0",
+            ["License-Expression: BSD-3-Clause"],
+            {
+                "torchlike/lib/libgomp.so.1": "",
+                "torchlike/lib/libtorch.so": "",
+                "torchlike/lib/README.txt": "",
+                "torchlike/_ext.cpython-312-x86_64-linux-gnu.so": "",
+                "lib/libggml.so.0": "",
+            },
+        )
+
+        package = tool.collect_python(site, "x")[0]
+
+        assert package["bundled_libraries"] == ["libggml.so.0", "libgomp.so.1", "libtorch.so"]
+
+
 class TestJudgeLicense:
     @pytest.mark.parametrize(
         "text",
@@ -298,6 +303,70 @@ class TestJudgeOsPackage:
 
         assert [p.kind for p in problems] == ["未確認"]
 
+    def test_should_flag_a_noncommercial_phrase_that_nobody_has_read(self):
+        """
+        【テスト対象】find_problems（OS の部品の noncommercial_lines）
+        【テスト内容】copyright の本文に、非商用に限る語を含む行がある部品。行を読んだ記録は無い
+        【期待結果】「要確認」として見つける（配布の区分が main でも、いいえで通さない）
+        """
+        package = {
+            "name": "newpkg", "version": "1", "component": "main", "has_copyright_file": True,
+            "licenses": ["MIT"],
+            "noncommercial_lines": ["This library may be used for non-commercial purposes only."],
+        }  # fmt: skip
+
+        problems = tool.find_problems({"python": [], "npm": [], "os": [package]})
+
+        assert [(p.kind, p.name) for p in problems] == [("要確認", "newpkg")]
+        assert "non-commercial purposes only" in problems[0].license
+
+    def test_should_not_flag_a_phrase_that_has_been_read_and_recorded(self):
+        """
+        【テスト対象】find_problems（読んで確かめた行の記録 REVIEWED_NONCOMMERCIAL_LINES）
+        【テスト内容】記録にある (部品, 行) と、同じ部品の記録に無い別の行
+        【期待結果】記録にある行だけなら問題にしない。記録に無い行が 1 つでもあれば「要確認」
+            （同じ部品の copyright が書き換わって、新しい行が増えたときに、読み直す）
+        """
+        (name, line), reason = next(iter(tool.REVIEWED_NONCOMMERCIAL_LINES.items()))
+        assert reason
+        package = {
+            "name": name, "version": "1", "component": "main", "has_copyright_file": True,
+            "licenses": ["GPL-2+"], "noncommercial_lines": [line],
+        }  # fmt: skip
+        inventory = {"python": [], "npm": [], "os": [package]}
+
+        assert tool.find_problems(inventory) == []
+
+        package["noncommercial_lines"] = [line, "Not for commercial use."]
+
+        assert [p.kind for p in tool.find_problems(inventory)] == ["要確認"]
+
+    def test_should_exit_with_1_when_check_finds_an_unread_noncommercial_phrase(
+        self, tmp_path: Path, capsys
+    ):
+        """
+        【テスト対象】main（check）
+        【テスト内容】本文に非商用に限る語を含む行があり、行を読んだ記録が無い OS の部品
+        【期待結果】終了コード 1。「要確認」と部品の名前を出力する
+        """
+        package = {
+            "name": "newpkg", "version": "1", "component": "main", "has_copyright_file": True,
+            "licenses": ["MIT"], "noncommercial_lines": ["Research use only."],
+        }  # fmt: skip
+        paths = {}
+        for name, data in {"python": [], "os": [package], "npm": []}.items():
+            paths[name] = tmp_path / f"{name}.json"
+            paths[name].write_text(json.dumps(data), encoding="utf-8")
+
+        code = tool.main(
+            ["check", "--python", str(paths["python"]), "--os", str(paths["os"]),
+             "--npm", str(paths["npm"])]
+        )  # fmt: skip
+
+        assert code == 1
+        output = capsys.readouterr().out
+        assert "要確認" in output and "newpkg" in output
+
     def test_should_show_only_identifier_like_license_names(self, tmp_path: Path):
         """
         【テスト対象】render_components（OS の表）
@@ -324,7 +393,8 @@ class TestCollectNpm:
     def test_should_return_only_production_packages(self, tmp_path: Path):
         """
         【テスト対象】collect_npm
-        【テスト内容】開発用（dev: true）と本番の依存が混ざった package-lock.json
+        【テスト内容】開発用（dev: true）・開発用で省略できる peer 依存（devOptional: true）と、
+            本番の依存が混ざった package-lock.json
         【期待結果】本番の依存だけを、名前・版・ライセンス・配布元つきで返す。入れ子の名前も読む
         """
         lock = {
@@ -342,6 +412,12 @@ class TestCollectNpm:
                     "license": "ISC",
                 },
                 "node_modules/eslint": {"version": "10.0.0", "dev": True, "license": "MIT"},
+                # 本番の部品の、省略できる peer 依存（型だけ）。開発では入るが、本番には入らない。
+                "node_modules/@types/react": {
+                    "version": "19.3.0",
+                    "devOptional": True,
+                    "license": "MIT",
+                },
             },
         }
         path = tmp_path / "package-lock.json"
@@ -423,7 +499,15 @@ worker = [
 name = "web"
 version = "1.0"
 source = { registry = "https://pypi.org/simple" }
-dependencies = [{ name = "numpy" }]
+dependencies = [
+    { name = "numpy" },
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+]
+
+[[package]]
+name = "colorama"
+version = "0.4.6"
+source = { registry = "https://pypi.org/simple" }
 
 [[package]]
 name = "numpy"
@@ -462,6 +546,7 @@ class TestLockClosure:
         closure = tool.lock_closure(lock, ["worker"])
 
         assert sorted((p["name"], p["version"]) for p in closure) == [
+            ("colorama", "0.4.6"),
             ("numpy", "2.0"),
             ("torch", "2.1"),
             ("torch", "2.1+cpu"),
@@ -470,6 +555,103 @@ class TestLockClosure:
         sources = {p["name"]: p["source"] for p in closure}
         assert sources["web"] == "https://pypi.org/project/web/1.0/"
         assert sources["torch"].startswith("https://download.pytorch.org/whl/cpu")
+
+
+class TestConditionalPackages:
+    def test_should_mark_packages_reachable_only_through_markers_as_conditional(
+        self, tmp_path: Path
+    ):
+        """
+        【テスト対象】lock_closure の conditional・markers
+        【テスト内容】別の OS 用の部品（colorama。マーカーつきの依存だけで届く）と、
+            マーカーなしで届く部品（numpy・web）と、マーカーつきの 2 つの版（torch）
+        【期待結果】マーカーだけで届く部品は conditional が真で、マーカーの文字列を持つ。
+            マーカーなしで届く部品は偽。torch の 2 つの版は、どちらも conditional
+            （マーカーなしの経路が無いため。実際に入るのは、条件に合う 1 つだけ）
+        """
+        lock = tmp_path / "uv.lock"
+        lock.write_text(UV_LOCK, encoding="utf-8")
+
+        closure = {(p["name"], p["version"]): p for p in tool.lock_closure(lock, ["worker"])}
+
+        assert closure[("colorama", "0.4.6")]["conditional"] is True
+        assert closure[("colorama", "0.4.6")]["markers"] == ["sys_platform == 'win32'"]
+        assert closure[("numpy", "2.0")]["conditional"] is False
+        assert closure[("web", "1.0")]["conditional"] is False
+        assert closure[("torch", "2.1+cpu")]["conditional"] is True
+        assert closure[("torch", "2.1")]["markers"] == ["sys_platform == 'darwin'"]
+
+    def test_should_separate_missing_packages_by_the_reason(self, tmp_path: Path):
+        """
+        【テスト対象】missing_packages
+        【テスト内容】イメージに入っていない部品が、マーカーで外れる colorama だけの場合と、
+            マーカーなしで届く numpy まで無い場合
+        【期待結果】前者は expected（理由がある）だけ。後者は unexpected にも載る
+            （部品が黙って抜けたまま、一覧が通ることを防ぐ）
+        """
+        lock = tmp_path / "uv.lock"
+        lock.write_text(UV_LOCK, encoding="utf-8")
+        closure = tool.lock_closure(lock, ["worker"])
+        installed = [
+            {"name": "web", "version": "1.0"},
+            {"name": "numpy", "version": "2.0"},
+            {"name": "torch", "version": "2.1+cpu"},
+        ]
+
+        expected, unexpected = tool.missing_packages(closure, installed)
+
+        assert sorted((p["name"], p["version"]) for p in expected) == [
+            ("colorama", "0.4.6"),
+            ("torch", "2.1"),
+        ]
+        assert unexpected == []
+
+        _, unexpected = tool.missing_packages(
+            closure, [p for p in installed if p["name"] != "numpy"]
+        )
+        assert [p["name"] for p in unexpected] == ["numpy"]
+
+    def test_should_exit_with_2_when_check_finds_a_package_missing_without_a_marker(
+        self, tmp_path: Path, site: Path, capsys
+    ):
+        """
+        【テスト対象】main（check --uv-lock）
+        【テスト内容】ロックファイルにあり、マーカーなしで届くのに、イメージに無い部品がある
+        【期待結果】終了コード 2（一覧は、イメージの中身を映していない）。部品の名前を出力する。
+            問題が無い別の場合は 0
+        """
+        lock = tmp_path / "uv.lock"
+        lock.write_text(UV_LOCK, encoding="utf-8")
+        python = [
+            {
+                "name": name,
+                "version": version,
+                "license": "MIT",
+                "license_files": ["LICENSE"],
+                "bundled_libraries": [],
+                "environment": "x",
+            }
+            for name, version in [("web", "1.0"), ("numpy", "2.0"), ("torch", "2.1+cpu")]
+        ]
+        files = {"python": python, "os": [], "npm": []}
+        paths = {name: tmp_path / f"{name}.json" for name in files}
+        for name, data in files.items():
+            paths[name].write_text(json.dumps(data), encoding="utf-8")
+        arguments = [
+            "check",
+            "--python", str(paths["python"]),
+            "--os", str(paths["os"]),
+            "--npm", str(paths["npm"]),
+            "--uv-lock", str(lock),
+            "--group", "worker",
+        ]  # fmt: skip
+
+        assert tool.main(arguments) == 0
+
+        without_numpy = [p for p in python if p["name"] != "numpy"]
+        paths["python"].write_text(json.dumps(without_numpy), encoding="utf-8")
+        assert tool.main(arguments) == 2
+        assert "numpy" in capsys.readouterr().out
 
 
 class TestBundle:
@@ -537,6 +719,65 @@ class TestBundle:
         assert (tmp_path / "out" / "gamma-3.0" / "gamma" / "LICENSE.txt").is_file()
         assert (tmp_path / "out" / "gamma-3.0" / "LICENSE.vendored.txt").is_file()
         assert "gamma" in result.supplemented
+
+    def test_should_refuse_a_record_entry_that_points_outside_site_packages(self, tmp_path: Path):
+        """
+        【テスト対象】bundle_licenses（コピーの元の検査）
+        【テスト内容】RECORD に「../LICENSE」を載せた偽の部品。外に実在のファイルがある
+        【期待結果】BundleError で止まり、出力先に何も作らない（外のファイルを同梱しない）。
+            main は終了コード 1 で、理由を標準エラー出力に出す
+        """
+        site = tmp_path / "site-packages"
+        site.mkdir()
+        make_dist(site, "evil", "1.0", ["License-Expression: MIT"], {"../LICENSE": "secret\n"})
+        out = tmp_path / "out"
+
+        with pytest.raises(tool.BundleError):
+            tool.bundle_licenses([("x", site)], out, supplement=None)
+
+        assert not list(out.rglob("*.txt"))
+        assert tool.main(["bundle", "--environment", f"x={site}", "--output", str(out)]) == 1
+
+    def test_should_refuse_a_destination_outside_the_package_folder(self, tmp_path: Path, capsys):
+        """
+        【テスト対象】bundle_licenses（コピーの先の検査）
+        【テスト内容】元は site-packages の中だが、「..」で、出力先の部品のフォルダーの外へ出る
+            RECORD の項目（`x.dist-info/licenses/../../LICENSE`）
+        【期待結果】BundleError で止まる。出力先の部品のフォルダーの外には、ファイルを作らない
+        """
+        site = tmp_path / "site-packages"
+        site.mkdir()
+        make_dist(
+            site,
+            "evil",
+            "1.0",
+            ["License-Expression: MIT"],
+            {"evil-1.0.dist-info/licenses/../../LICENSE": "MIT\n"},
+        )
+        out = tmp_path / "out"
+
+        with pytest.raises(tool.BundleError):
+            tool.bundle_licenses([("x", site)], out, supplement=None)
+
+        assert not (out / "LICENSE.txt").exists()
+
+    def test_should_refuse_a_supplement_file_that_is_a_link_to_the_outside(self, tmp_path: Path):
+        """
+        【テスト対象】bundle_licenses（補う文の検査）
+        【テスト内容】補う文のフォルダーの中に、フォルダーの外のファイルを指すリンクがある
+        【期待結果】BundleError で止まる（リンクをたどって、外のファイルを同梱しない）
+        """
+        site = tmp_path / "site-packages"
+        site.mkdir()
+        make_dist(site, "gamma", "3.0", ["License-Expression: MIT"], {"gamma/LICENSE": "MIT\n"})
+        outside = tmp_path / "outside.txt"
+        outside.write_text("secret\n", encoding="utf-8")
+        supplement = tmp_path / "supplement"
+        (supplement / "gamma").mkdir(parents=True)
+        (supplement / "gamma" / "LICENSE.extra").symlink_to(outside)
+
+        with pytest.raises(tool.BundleError):
+            tool.bundle_licenses([("x", site)], tmp_path / "out", supplement=supplement)
 
     def test_should_write_an_index_of_the_collected_files(self, site: Path, tmp_path: Path):
         """
@@ -638,6 +879,8 @@ class TestRenderAndCheck:
                 "name": "colorama",
                 "version": "0.4.6",
                 "source": "https://pypi.org/project/colorama/0.4.6/",
+                "conditional": True,
+                "markers": ["sys_platform == 'win32'"],
             }
         ]
 
@@ -645,7 +888,9 @@ class TestRenderAndCheck:
             inventory, closure=closure, collected_at="2026-12-03", image="img"
         )
 
-        assert "colorama" in text.split("このイメージに入らない部品")[1]
+        not_installed = text.split("## このイメージに入らない部品")[1]
+        assert "| colorama | 0.4.6 |" in not_installed
+        assert "sys_platform == 'win32'" in not_installed
 
     def test_should_find_noncommercial_and_unconfirmed_entries(self, tmp_path: Path, site: Path):
         """
@@ -663,6 +908,58 @@ class TestRenderAndCheck:
         problems = tool.find_problems(inventory)
         kinds = sorted(p.kind for p in problems)
         assert kinds == ["未確認", "非商用に限る"]
+
+    def test_should_count_each_basis_of_the_judgement_separately(self, tmp_path: Path, site: Path):
+        """
+        【テスト対象】basis_summary
+        【テスト内容】ライセンスの名前で判定できる OS の部品（LGPL-2.1+）と、名前では判定できず、
+            配布の区分 main を根拠にする部品（Debian 独自の名前だけ）。共有ライブラリを同梱する部品
+        【期待結果】「名前で判定」「main を根拠に判定」「判定していない共有ライブラリ」を、
+            別々に数える（結論の件数を、1 つの数字にまとめない）
+        """
+        inventory = self._inventory(tmp_path, site)
+        inventory["os"].append(
+            {
+                "name": "libodd", "version": "1", "component": "main", "has_copyright_file": True,
+                "licenses": ["BSLA", "Kazlib"], "noncommercial_lines": [],
+            }
+        )  # fmt: skip
+
+        summary = tool.basis_summary(inventory)
+
+        assert summary["python_by_name"] == 4
+        assert summary["npm_by_name"] == 1
+        assert summary["os_by_name"] == 1
+        assert summary["os_by_main"] == 1
+        assert summary["unjudged_libraries"] == [("gamma", "3.0", 2)]
+
+    def test_should_show_the_basis_counts_in_render_and_check(
+        self, tmp_path: Path, site: Path, capsys
+    ):
+        """
+        【テスト対象】render_components と main（check）の出力
+        【期待結果】どちらにも、名前で判定した件数と、配布の区分 main を根拠にした件数と、
+            判定していない共有ライブラリの部品と個数が出る
+        """
+        inventory = self._inventory(tmp_path, site)
+
+        text = tool.render_components(inventory, closure=None, collected_at="d", image="i")
+
+        assert "- 名前で判定した部品: Python 4・画面 1・Ubuntu 1" in text
+        assert "- 配布の区分 main を根拠にした部品: Ubuntu 0" in text
+        assert "- 判定していないもの（同梱された共有ライブラリ）: gamma 3.0（2 個）" in text
+
+        paths = {}
+        for name, data in inventory.items():
+            paths[name] = tmp_path / f"{name}.json"
+            paths[name].write_text(json.dumps(data), encoding="utf-8")
+        tool.main(
+            ["check", "--python", str(paths["python"]), "--os", str(paths["os"]),
+             "--npm", str(paths["npm"])]
+        )  # fmt: skip
+        output = capsys.readouterr().out
+        assert "配布の区分 main を根拠にした部品: Ubuntu 0" in output
+        assert "gamma 3.0（2 個）" in output
 
     def test_should_exit_with_1_when_check_finds_a_problem(
         self, tmp_path: Path, site: Path, capsys

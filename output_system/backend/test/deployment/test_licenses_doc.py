@@ -29,6 +29,16 @@ PACKAGE_LOCK = OUTPUT_SYSTEM / "frontend" / "package-lock.json"
 MODELS_FILE = OUTPUT_SYSTEM / "config" / "models.toml"
 # イメージに入る Python の依存グループ。Dockerfile の uv sync と check-vulnerabilities.sh と同じ。
 SHIPPED_GROUPS = ["interpreter", "generation", "conversion"]
+# uv.lock にあるが、Linux のイメージには入らない部品。どれも、uv.lock のマーカーで外れる。
+# 増えたら、このテストが失敗する。理由を確かめて足す（マーカーなしで届く部品が抜けたまま通さない）。
+#   colorama: Windows 用（click・tqdm の依存。sys_platform == 'win32'）
+#   httpx2-jsfetch: ブラウザー内の Python 用の部品（httpx2 の依存）
+#   torch 2.14.1: macOS 用の版（sys_platform == 'darwin'）。Linux は 2.14.1+cpu
+EXPECTED_NOT_INSTALLED = {
+    ("colorama", "0.4.6"),
+    ("httpx2-jsfetch", "1.0"),
+    ("torch", "2.14.1"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -93,6 +103,63 @@ def test_should_list_exactly_the_locked_python_packages(components: str):
     )
 
 
+def test_should_keep_the_packages_missing_from_the_image_to_the_known_set(components: str):
+    """
+    【テスト対象】docs/licenses-components.md の「このイメージに入らない部品」の表
+    【期待結果】表の (名前, 版) が、理由を確かめて固定した集合（EXPECTED_NOT_INSTALLED）と同じ。
+        部品が増えたら失敗する（依存を足したら、イメージに入らない部品が増えていないか確かめる。
+        入るはずの部品が抜けたまま、一覧が通ることを防ぐ）。各行に、外れる理由のマーカーがある
+    """
+    rows = [
+        row
+        for row in table_rows(components, "## このイメージに入らない部品")
+        if row[0] != "（なし）"
+    ]
+
+    assert {(tool.canonical_name(r[0]), r[1]) for r in rows} == EXPECTED_NOT_INSTALLED
+    for row in rows:
+        assert "sys_platform" in row[3] or "platform" in row[3], row
+
+
+def test_should_find_no_package_missing_without_a_reason_in_the_dev_environment():
+    """
+    【テスト対象】開発環境（uv sync）に入っている部品と、uv.lock の出荷する依存グループ
+    【期待結果】マーカーなしで届くのに入っていない部品が無く、マーカーで外れている部品は、固定した
+        集合（EXPECTED_NOT_INSTALLED）と同じ。`collect-licenses.sh` が、イメージに対して行う検査と
+        同じ規則（missing_packages）を、開発環境で確かめる
+    """
+    site = Path(sysconfig.get_paths()["purelib"])
+    closure = tool.lock_closure(UV_LOCK, SHIPPED_GROUPS)
+
+    expected, unexpected = tool.missing_packages(closure, tool.collect_python(site, "dev"))
+
+    assert [(p["name"], p["version"]) for p in unexpected] == []
+    assert {
+        (tool.canonical_name(p["name"]), p["version"]) for p in expected
+    } == EXPECTED_NOT_INSTALLED
+
+
+def test_should_judge_every_shipped_python_package_in_the_dev_environment():
+    """
+    【テスト対象】開発環境に入っている、出荷する依存グループの Python の部品と、画面の本番の依存
+    【期待結果】find_problems をかけて、「非商用に限る」「未確認」が 1 件も出ない。
+        一覧のファイル（docs）を読まず、部品のメタデータから直接判定するため、一覧を作り直す前でも、
+        新しい部品の判定できないライセンスを見つけられる
+    """
+    site = Path(sysconfig.get_paths()["purelib"])
+    shipped = {tool.canonical_name(p["name"]) for p in tool.lock_closure(UV_LOCK, SHIPPED_GROUPS)}
+    python = [
+        p for p in tool.collect_python(site, "dev") if tool.canonical_name(p["name"]) in shipped
+    ]
+
+    problems = tool.find_problems(
+        {"python": python, "npm": tool.collect_npm(PACKAGE_LOCK), "os": []}
+    )
+
+    assert len(python) >= 30
+    assert problems == [], problems
+
+
 def test_should_list_exactly_the_production_npm_packages(components: str):
     """
     【テスト対象】docs/licenses-components.md の「画面（npm の本番の依存）」の表
@@ -112,6 +179,10 @@ def test_should_have_no_noncommercial_or_unconfirmed_license_in_the_full_list(co
     """
     assert "- 非商用に限るライセンスの部品: 0 件" in components
     assert "- ライセンスを確認できなかった部品: 0 件" in components
+    assert (
+        "- 要確認の部品（本文に非商用に類する語があり、行を読んだ記録が無いもの）: 0 件"
+        in components
+    )
     # 「非商用に限るか」の列の位置（0 始まり）。表の列の並びは、一覧を作る道具が決める。
     for heading, column in (
         ("## Python（イメージの 2 つの環境）", 5),
@@ -122,22 +193,54 @@ def test_should_have_no_noncommercial_or_unconfirmed_license_in_the_full_list(co
         assert verdicts == {"いいえ"}, (heading, verdicts)
 
 
+def test_should_quote_the_basis_counts_of_the_full_list_in_licenses_md(
+    components: str, licenses: str
+):
+    """
+    【テスト対象】docs/licenses.md の結論と「部品のライセンス」の件数
+    【期待結果】全件の一覧の見出しにある、判定の根拠ごとの件数（名前で判定・main を根拠・判定して
+        いない共有ライブラリ）が、licenses.md に同じ文で引用されている。Ubuntu の内訳の数も合う
+        （一覧を作り直したのに、結論の件数が古いまま残らない。1 つの数字にまとめない）
+    """
+    prefixes = (
+        "- 名前で判定した部品:",
+        "- 配布の区分 main を根拠にした部品:",
+        "- 判定していないもの（同梱された共有ライブラリ）:",
+    )
+    lines = [line[2:] for line in components.splitlines() if line.startswith(prefixes)]
+
+    assert len(lines) == 3, lines
+    for line in lines:
+        assert line in licenses, f"licenses.md の件数が、一覧と違います: {line}"
+    by_name = int(re.search(r"Ubuntu (\d+)", lines[0]).group(1))
+    by_main = int(re.search(r"Ubuntu (\d+)", lines[1]).group(1))
+    assert f"名前で判定: {by_name}。配布の区分 main を根拠: {by_main}。" in licenses
+    assert by_name + by_main == 108
+
+
 def test_should_record_the_reading_of_every_noncommercial_phrase_in_os_copyrights(
     components: str, licenses: str
 ):
     """
-    【テスト対象】licenses-components.md の「非商用に類する語がある部品」の表と、licenses.md
-    【期待結果】語を含む部品は、licenses.md に名前があり、読んで確かめた結果が書かれている
-        （新しい部品が語を含んだとき、読まずに通さない）
+    【テスト対象】licenses-components.md の「非商用に類する語がある部品」の表と、licenses.md、
+        道具の読んだ行の記録（REVIEWED_NONCOMMERCIAL_LINES）
+    【期待結果】語を含む部品の集合が、道具に記録した（読んだ）部品の集合と同じ。どの部品も、
+        licenses.md の「部品のライセンス」の節に、名前と読んだ結果がある
+        （新しい部品が語を含んだとき、読まずに通さない。記録が古くなったときも見つける）
     """
     flagged = {
         row[0]
         for row in table_rows(components, "### copyright に「非商用」に類する語がある部品")
         if row[0] != "（なし）"
     }
+    reviewed = {name for name, _ in tool.REVIEWED_NONCOMMERCIAL_LINES}
+    section = section_of(licenses, "## 部品のライセンス")
 
+    assert flagged == reviewed
     for name in flagged:
-        assert f"`{name}`" in licenses, f"{name} の copyright の読み方が licenses.md にありません"
+        assert f"`{name}`" in section, (
+            f"{name} の copyright の読み方が、licenses.md の該当の節にありません"
+        )
 
 
 def test_should_list_every_model_in_models_toml_with_source_revision_and_license(licenses: str):
@@ -229,6 +332,50 @@ def test_should_record_the_source_of_every_supplement_text():
         for filename, digest in hashes:
             actual = hashlib.sha256((folder / filename).read_bytes()).hexdigest()
             assert actual == digest, f"{folder.name}/{filename} が、取得したときの内容と違います"
+
+
+def test_should_pin_the_source_of_every_model_license_text_to_a_commit():
+    """
+    【テスト対象】licenses/models/SOURCES.txt と、同じフォルダーのライセンス文
+    【期待結果】3 つのライセンス文の取得元は、どれもコミット（40 桁）で固定した URL。
+        どのライセンス文も、SOURCES.txt に書いた SHA-256 と一致する
+        （supplement/ の SOURCE.txt と同じ形。
+        書き換えていない原文であること）
+    """
+    import hashlib
+
+    folder = OUTPUT_SYSTEM / "licenses" / "models"
+    sources = (folder / "SOURCES.txt").read_text(encoding="utf-8")
+
+    urls = re.findall(r"取得元: (https://\S+)", sources)
+    assert len(urls) == 3
+    for url in urls:
+        # ブランチ名（main・master）ではなく、コミット（40 桁）が、URL の中に入っている。
+        assert re.search(r"/[0-9a-f]{40}/LICENSE$", url), url
+    hashes = re.findall(r"SHA-256（([^）]+)）: ([0-9a-f]{64})", sources)
+    assert {name for name, _ in hashes} == {p.name for p in folder.glob("*-LICENSE.txt")}, (
+        "SOURCES.txt に無いライセンス文があります"
+    )
+    for name, digest in hashes:
+        assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest, name
+
+
+def test_should_not_connect_the_named_volumes_in_collect_licenses_script():
+    """
+    【テスト対象】scripts/collect-licenses.sh の `docker compose run`
+    【期待結果】docker-compose.yml の名前付きボリューム（記録・モデル）の置き場ごとに、
+        中身が空の匿名ボリュームを重ねる引数（-v <置き場>）がある。この道具は、部品のメタデータを
+        読むだけで、本物の記録とモデルをつながない。
+        uv.lock との照合（--uv-lock）も、check に渡している
+    """
+    compose = (OUTPUT_SYSTEM / "docker-compose.yml").read_text(encoding="utf-8")
+    script = (OUTPUT_SYSTEM / "scripts" / "collect-licenses.sh").read_text(encoding="utf-8")
+    targets = re.findall(r"^\s+- mmd-[a-z]+:(/\S+)$", compose, flags=re.MULTILINE)
+
+    assert len(targets) == 2, targets
+    for target in targets:
+        assert f"-v {target} " in script or f"-v {target}\n" in script, target
+    assert '--uv-lock "${root}/backend/uv.lock"' in script
 
 
 def test_should_state_attribution_for_each_model_in_notice():

@@ -3,10 +3,14 @@
 出荷するイメージに入る部品を、メタデータから機械的に集めた一覧です。**このファイルは道具（`scripts/license_inventory.py`）が作ります。手で書き換えません。** 集め直す手順は[licenses.md](licenses.md)の「一覧の更新」にあります。
 
 - 集めた日: 2026-12-04
-- 集めたイメージ: toshiakimamada-blip-mmd-output-system（イメージ ID sha256:a11d2bbefaaa、作成 2026-12-04 08:51 JST）
+- 集めたイメージ: toshiakimamada-blip-mmd-output-system（イメージ ID sha256:d563229bcfac、作成 2026-12-04 17:21 JST）
 - 部品の数: Python 52・画面 6・Ubuntu 108
+- 名前で判定した部品: Python 52・画面 6・Ubuntu 38
+- 配布の区分 main を根拠にした部品: Ubuntu 70（ライセンスの名前だけでは判定できなかったもの）
+- 判定していないもの（同梱された共有ライブラリ）: av 19.0.2（30 個）、ctranslate2 4.8.3（2 個）、llama_cpp_python 0.3.36（15 個）、numpy 2.5.4（3 個）、torch 2.14.1+cpu（11 個）
 - 非商用に限るライセンスの部品: 0 件
 - ライセンスを確認できなかった部品: 0 件
+- 要確認の部品（本文に非商用に類する語があり、行を読んだ記録が無いもの）: 0 件
 
 「非商用に限るか」は、ライセンスの名前だけで判定した結果です。「いいえ」は、名前が既知の業務で使える種類に当たり、非商用に限る語（NC・Non-Commercial・research only）を含まないことを示します。法的な判断ではありません。
 
@@ -35,7 +39,7 @@
 | huggingface_hub | 2.2.0 | Apache-2.0 | https://pypi.org/project/huggingface-hub/2.2.0/ | サーバー・変換 | いいえ | あり（1 件） |  |
 | idna | 3.20 | BSD-3-Clause | https://pypi.org/project/idna/3.20/ | サーバー・変換 | いいえ | あり（1 件） |  |
 | Jinja2 | 3.1.6 | BSD License | https://pypi.org/project/jinja2/3.1.6/ | サーバー・変換 | いいえ | あり（1 件） |  |
-| llama_cpp_python | 0.3.36 | MIT | https://pypi.org/project/llama-cpp-python/0.3.36/ | サーバー | いいえ | あり（1 件）。補う文を追加で同梱 |  |
+| llama_cpp_python | 0.3.36 | MIT | https://pypi.org/project/llama-cpp-python/0.3.36/ | サーバー | いいえ | あり（1 件）。補う文を追加で同梱 | 共有ライブラリを同梱（下の表） |
 | markdown-it-py | 4.2.0 | MIT License | https://pypi.org/project/markdown-it-py/4.2.0/ | 変換 | いいえ | あり（2 件） |  |
 | MarkupSafe | 3.0.4 | BSD-3-Clause | https://pypi.org/project/markupsafe/3.0.4/ | サーバー・変換 | いいえ | あり（1 件） |  |
 | mdurl | 0.1.2 | MIT License | https://pypi.org/project/mdurl/0.1.2/ | 変換 | いいえ | あり（1 件） |  |
@@ -59,7 +63,7 @@
 | starlette | 1.7.0 | BSD-3-Clause | https://pypi.org/project/starlette/1.7.0/ | サーバー | いいえ | あり（1 件） |  |
 | sympy | 1.14.0 | BSD | https://pypi.org/project/sympy/1.14.0/ | 変換 | いいえ | あり（2 件） |  |
 | tokenizers | 0.23.3 | Apache Software License | https://pypi.org/project/tokenizers/0.23.3/ | サーバー・変換 | いいえ | 部品に無い。補う文を同梱 |  |
-| torch | 2.14.1+cpu | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT | https://download.pytorch.org/whl/cpu/torch/ | 変換 | いいえ | あり（86 件） |  |
+| torch | 2.14.1+cpu | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT | https://download.pytorch.org/whl/cpu/torch/ | 変換 | いいえ | あり（86 件） | 共有ライブラリを同梱（下の表） |
 | tqdm | 4.70.1 | MPL-2.0 AND MIT | https://pypi.org/project/tqdm/4.70.1/ | サーバー・変換 | いいえ | あり（1 件） | 弱いコピーレフト（MPL） |
 | transformers | 5.20.1 | Apache 2.0 License | https://pypi.org/project/transformers/5.20.1/ | 変換 | いいえ | あり（1 件） |  |
 | truststore | 0.10.5 | MIT | https://pypi.org/project/truststore/0.10.5/ | サーバー・変換 | いいえ | あり（1 件） |  |
@@ -79,7 +83,7 @@
 | cookie-es | 3.1.1 | MIT | https://www.npmjs.com/package/cookie-es/v/3.1.1 | いいえ |  |
 | react | 19.3.0 | MIT | https://www.npmjs.com/package/react/v/19.3.0 | いいえ |  |
 | react-dom | 19.3.0 | MIT | https://www.npmjs.com/package/react-dom/v/19.3.0 | いいえ |  |
-| react-router | 8.4.0 | MIT | https://www.npmjs.com/package/react-router/v/8.4.0 | いいえ |  |
+| react-router | 8.5.3 | MIT | https://www.npmjs.com/package/react-router/v/8.5.3 | いいえ |  |
 | scheduler | 0.28.0 | MIT | https://www.npmjs.com/package/scheduler/v/0.28.0 | いいえ |  |
 
 ## Ubuntu 24.04 の部品
@@ -216,14 +220,16 @@ Python の部品の wheel が、自分の中に同梱している共有ライブ
 |---|---|
 | av 19.0.2 | libSvtAv1Enc-cc8e453e.so.4.2.0、libXau-154567c4.so.6.0.0、libasound-c7818c60.so.2.0.0、libavcodec-d61378e8.so.63.1.102、libavdevice-c9c4901c.so.63.1.102、libavfilter-6a4661f8.so.12.1.102、libavformat-7f5186bf.so.63.1.102、libavutil-8f0ab4ee.so.61.1.102、libdav1d-0fe430b9.so.7.0.0、libdrm-b0291a67.so.2.4.0、libgmp-8c6c054f.so.10.5.0、libgnutls-e2125fb5.so.30.42.0、libhogweed-e2118ea2.so.7.0、libnettle-6eb03162.so.9.0、libopus-114e2b1a.so.0.11.1、libsharpyuv-48a062bd.so.0.1.2、libswresample-d0a74e06.so.7.1.102、libswscale-cd7831fd.so.10.1.102、libunistring-09f6121d.so.5.2.1、libvmaf-258f7447.so.3.2.0、libvpl-e4e9cae8.so.2.16、libvpx-e67815b1.so.12.1.0、libwebp-0c5118d0.so.7.2.0、libwebpmux-e1880640.so.3.1.2、libx264-d6533a8d.so.165、libx265-eebb7db1.so.217、libxcb-5ddf6756.so.1.1.0、libxcb-shape-7716c890.so.0.0.0、libxcb-shm-0be6dfbf.so.0.0.0、libxcb-xfixes-6de855b8.so.0.0.0 |
 | ctranslate2 4.8.3 | libctranslate2-bdb19cbc.so.4.8.3、libgomp-e985bcbb.so.1.0.0 |
+| llama_cpp_python 0.3.36 | libggml-base.so、libggml-base.so.0、libggml-base.so.0.25.3、libggml-cpu.so、libggml-cpu.so.0、libggml-cpu.so.0.25.3、libggml.so、libggml.so.0、libggml.so.0.25.3、libllama-common.so、libllama-common.so.0、libllama-common.so.0.5.0、libllama.so、libllama.so.0、libllama.so.0.5.0 |
 | numpy 2.5.4 | libgfortran-83c28eba-468e71e5.so.5.0.0、libquadmath-2284e583-a9307bba.so.0.0.0、libscipy_openblas64_-f48b354e.so |
+| torch 2.14.1+cpu | libaoti_custom_ops.so、libbackend_with_compiler.so、libc10.so、libgomp.so.1、libjitbackend_test.so、libshm.so、libtorch.so、libtorch_cpu.so、libtorch_global_deps.so、libtorch_python.so、libtorchbind_test.so |
 
 ## このイメージに入らない部品
 
-`uv.lock` にあるが、このイメージ（Linux）には入らない版です（別の OS 用の版など）。環境の条件で外れます。
+`uv.lock` にあるが、このイメージ（Linux）には入らない版です（別の OS 用の版など）。`uv.lock` のマーカー（環境の条件）を通らないと届かない部品だけが、ここに載ります。マーカーなしで届くのにイメージに無い部品は、この表に載せず、`scripts/collect-licenses.sh` が終了コード 2 で止まります。
 
-| 名前 | 版 | 入手先 |
-|---|---|---|
-| colorama | 0.4.6 | https://pypi.org/project/colorama/0.4.6/ |
-| httpx2-jsfetch | 1.0 | https://pypi.org/project/httpx2-jsfetch/1.0/ |
-| torch | 2.14.1 | https://download.pytorch.org/whl/cpu/torch/ |
+| 名前 | 版 | 入手先 | 外れる理由（`uv.lock` のマーカー） |
+|---|---|---|---|
+| colorama | 0.4.6 | https://pypi.org/project/colorama/0.4.6/ | sys_platform == 'win32' |
+| httpx2-jsfetch | 1.0 | https://pypi.org/project/httpx2-jsfetch/1.0/ | sys_platform == 'emscripten' |
+| torch | 2.14.1 | https://download.pytorch.org/whl/cpu/torch/ | sys_platform == 'darwin' |

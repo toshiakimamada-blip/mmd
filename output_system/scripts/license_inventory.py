@@ -204,6 +204,26 @@ def _display_license(metadata: Any) -> str:
     return value.splitlines()[0][:60] + "…" if value else ""
 
 
+_SHARED_LIBRARY: Final = re.compile(r"\.so(?:\.|$)")
+
+
+def _bundled_libraries(files: Iterable[str]) -> list[str]:
+    """導入したファイルの経路から、部品が同梱した共有ライブラリのファイル名を選ぶ。
+
+    検出の範囲: `<名前>.libs/`（auditwheel が外部のライブラリを集める場所）と、`lib/` という名前の
+    フォルダー（`torch/lib`・`llama_cpp/lib`・site-packages 直下の `lib`）の下にある、
+    `.so` または `.so.<版>` で終わるファイル。パッケージ自身の拡張モジュール
+    （`_ext.cpython-312-x86_64-linux-gnu.so` など、`lib/` の外にあるもの）は含まない。
+    """
+    names: set[str] = set()
+    for relative in files:
+        *directories, name = relative.split("/")
+        in_library_folder = any(d.endswith(".libs") or d == "lib" for d in directories)
+        if in_library_folder and _SHARED_LIBRARY.search(name):
+            names.add(name)
+    return sorted(names)
+
+
 def collect_python(site_packages: Path, environment: str) -> list[dict[str, Any]]:
     """site-packages の導入済みの部品を読む。
 
@@ -215,15 +235,14 @@ def collect_python(site_packages: Path, environment: str) -> list[dict[str, Any]
         部品ごとの辞書（名前の順）。キーは次のとおり。
         name・version・license・environment のほか、
         license_files（site-packages からの相対パス）と、
-        bundled_libraries（wheel が `<名前>.libs/` に同梱した共有ライブラリのファイル名）。
+        bundled_libraries（wheel が同梱した共有ライブラリのファイル名。検出の範囲は
+        `_bundled_libraries` の説明のとおり）。
     """
     packages: list[dict[str, Any]] = []
     for dist in importlib.metadata.distributions(path=[str(site_packages)]):
         metadata = dist.metadata
         files = [str(f).replace("\\", "/") for f in (dist.files or [])]
-        libraries = sorted(
-            {f.split("/")[-1] for f in files if f.split("/")[0].endswith(".libs") and "/" in f}
-        )
+        libraries = _bundled_libraries(files)
         packages.append(
             {
                 "name": metadata["Name"],
@@ -235,6 +254,15 @@ def collect_python(site_packages: Path, environment: str) -> list[dict[str, Any]
             }
         )
     return sorted(packages, key=lambda p: (canonical_name(p["name"]), p["version"]))
+
+
+class BundleError(Exception):
+    """同梱のコピーが、決めた場所の外を指すとき。何もコピーせずに止める。"""
+
+
+def _is_inside(path: Path, base: Path) -> bool:
+    """path が、リンクと「..」をたどったあとも、base の中にあるかを返す。"""
+    return path.resolve().is_relative_to(base.resolve())
 
 
 @dataclass(slots=True)
@@ -264,8 +292,21 @@ def _as_text_name(relative: str) -> str:
     return relative if relative.lower().endswith(".txt") else relative + ".txt"
 
 
-def _copy(source: Path, destination: Path) -> None:
-    """ファイルを、フォルダーを作りながらコピーする。"""
+def _copy(source: Path, source_base: Path, destination: Path, destination_base: Path) -> None:
+    """ファイルを、フォルダーを作りながらコピーする。
+
+    コピーの元が source_base の中、先が destination_base の中にあることを、リンクと「..」を
+    たどったあとで確かめる。外なら、何もコピーせず BundleError にする。部品の RECORD
+    （導入したファイルの一覧）や補う文のフォルダーに、外を指す経路やリンクが紛れても、
+    外のファイルを同梱せず、出力先の外へ書かない。
+
+    Raises:
+        BundleError: 元または先が、決めた場所の外にあるとき。
+    """
+    if not _is_inside(source, source_base):
+        raise BundleError(f"コピーの元が、{source_base} の外にあります: {source}")
+    if not _is_inside(destination, destination_base):
+        raise BundleError(f"コピーの先が、{destination_base} の外になります: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
 
@@ -287,6 +328,9 @@ def bundle_licenses(
 
     Returns:
         集めた結果。
+
+    Raises:
+        BundleError: コピーの元や先が、決めた場所の外を指すとき。
     """
     result = BundleResult()
     seen: set[tuple[str, str]] = set()
@@ -310,7 +354,7 @@ def bundle_licenses(
                 parts = relative.split("/")
                 inner = "/".join(parts[1:]) if parts[0].endswith(".dist-info") else relative
                 inner = _as_text_name(inner)
-                _copy(site / relative, destination / inner)
+                _copy(site / relative, site, destination / inner, destination)
                 copied.append(f"{folder}/{inner}")
             # 補う文は、部品が自分のライセンス文を持つかによらず、あれば同梱する。
             # 持たない部品の文を補うほか、部品の中に取り込まれた別の部品の文
@@ -321,7 +365,7 @@ def bundle_licenses(
                 extra_files = sorted(p for p in extra.rglob("*") if p.is_file())
             for source in extra_files:
                 inner = _as_text_name(source.relative_to(extra).as_posix())
-                _copy(source, destination / inner)
+                _copy(source, extra, destination / inner, destination)
                 copied.append(f"{folder}/{inner}")
             if extra_files:
                 result.supplemented.append(package["name"])
@@ -342,7 +386,7 @@ def bundle_licenses(
 
 
 def collect_npm(lock_path: Path) -> list[dict[str, Any]]:
-    """package-lock.json の、本番の依存（開発用ではないもの）を読む。
+    """package-lock.json の、本番の依存を読む。開発用と、開発用で省略できる peer 依存は除く。
 
     Returns:
         部品ごとの辞書（名前の順）。キーは、name・version・license・source（npm のページ）。
@@ -350,7 +394,9 @@ def collect_npm(lock_path: Path) -> list[dict[str, Any]]:
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     packages: list[dict[str, Any]] = []
     for path, entry in lock.get("packages", {}).items():
-        if not path or entry.get("dev"):
+        # dev: 開発用だけ。devOptional: 開発用で、本番の部品の省略できる peer 依存でもある
+        # （@types/react など。本番の npm ci --omit=dev では入らない）。どちらも本番に数えない。
+        if not path or entry.get("dev") or entry.get("devOptional"):
             continue
         name = entry.get("name") or path.rsplit("node_modules/", 1)[-1]
         version = entry["version"]
@@ -448,15 +494,18 @@ def _source_url(package: dict[str, Any]) -> str:
 def lock_closure(lock_path: Path, groups: Sequence[str]) -> list[dict[str, Any]]:
     """uv.lock から、本体の依存と、選んだ依存グループの依存（その先を含む）を、すべて返す。
 
-    環境の条件（マーカー）は評価しない。別の OS 用の版も含む。実際にイメージへ入ったかは、
-    導入済みの部品の一覧と比べて決める（render の「このイメージに入らない部品」）。
+    環境の条件（マーカー）は評価しない。別の OS 用の版も含む。部品ごとに、マーカーなしの依存だけを
+    たどって届くか（conditional が偽）、マーカーつきの依存を通らないと届かないか（真）を記録する。
+    イメージに入らなくてよいのは、conditional が真の部品だけ（`missing_packages`）。
 
     Args:
         lock_path: uv.lock。
         groups: 含める依存グループの名前（例: interpreter・generation・conversion）。
 
     Returns:
-        部品ごとの辞書（名前・版の順）。キーは、name・version・source（入手先の URL）。
+        部品ごとの辞書（名前・版の順）。キーは、name・version・source（入手先の URL）・
+        conditional（マーカーつきの依存を通らないと届かない）・
+        markers（その部品を指す依存に付いたマーカーの文字列）。
     """
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     entries: list[dict[str, Any]] = lock["package"]
@@ -465,27 +514,96 @@ def lock_closure(lock_path: Path, groups: Sequence[str]) -> list[dict[str, Any]]
     for entry in entries:
         by_name.setdefault(canonical_name(entry["name"]), []).append(entry)
 
-    pending = list(root.get("dependencies", []))
+    starts = list(root.get("dependencies", []))
     for group in groups:
-        pending.extend(root.get("dev-dependencies", {}).get(group, []))
+        starts.extend(root.get("dev-dependencies", {}).get(group, []))
 
-    selected: dict[tuple[str, str], dict[str, Any]] = {}
-    while pending:
-        reference = pending.pop()
-        candidates = by_name.get(canonical_name(reference["name"]), [])
+    def candidates(reference: dict[str, Any]) -> list[dict[str, Any]]:
+        found = by_name.get(canonical_name(reference["name"]), [])
         if "version" in reference:
-            candidates = [c for c in candidates if c["version"] == reference["version"]]
-        for candidate in candidates:
-            key = (canonical_name(candidate["name"]), candidate["version"])
-            if key in selected or candidate is root:
+            found = [c for c in found if c["version"] == reference["version"]]
+        return [c for c in found if c is not root]
+
+    def key_of(entry: dict[str, Any]) -> tuple[str, str]:
+        return canonical_name(entry["name"]), entry["version"]
+
+    def walk(only_unconditional: bool) -> tuple[dict[tuple[str, str], dict[str, Any]], dict]:
+        """依存をたどる。only_unconditional が真なら、マーカーつきの依存はたどらない。"""
+        reached: dict[tuple[str, str], dict[str, Any]] = {}
+        markers: dict[tuple[str, str], set[str]] = {}
+        pending = list(starts)
+        while pending:
+            reference = pending.pop()
+            marker = reference.get("marker")
+            if marker and only_unconditional:
                 continue
-            selected[key] = candidate
-            pending.extend(candidate.get("dependencies", []))
+            for candidate in candidates(reference):
+                key = key_of(candidate)
+                if marker:
+                    markers.setdefault(key, set()).add(marker)
+                if key in reached:
+                    continue
+                reached[key] = candidate
+                pending.extend(candidate.get("dependencies", []))
+        return reached, markers
+
+    selected, markers = walk(only_unconditional=False)
+    unconditional, _ = walk(only_unconditional=True)
     return [
-        {"name": p["name"], "version": p["version"], "source": _source_url(p)}
-        for _, p in sorted(selected.items())
+        {
+            "name": p["name"],
+            "version": p["version"],
+            "source": _source_url(p),
+            "conditional": key not in unconditional,
+            "markers": sorted(markers.get(key, set())),
+        }
+        for key, p in sorted(selected.items())
     ]
 
+
+def missing_packages(
+    closure: Sequence[dict[str, Any]], installed: Sequence[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """uv.lock の部品のうち、イメージに入っていないものを、理由で 2 つに分ける。
+
+    Args:
+        closure: lock_closure の結果。
+        installed: イメージに導入された Python の部品（name・version を持つ）。
+
+    Returns:
+        (理由のあるもの, 理由の無いもの)。理由があるのは、マーカーつきの依存を通らないと届かない
+        部品（別の OS 用の版など）。理由が無いのは、マーカーなしで届くのにイメージに無い部品で、
+        一覧がイメージの中身を映していないことを示す。
+    """
+    present = {(canonical_name(p["name"]), p["version"]) for p in installed}
+    missing = [p for p in closure if (canonical_name(p["name"]), p["version"]) not in present]
+    expected = [p for p in missing if p["conditional"]]
+    unexpected = [p for p in missing if not p["conditional"]]
+    return expected, unexpected
+
+
+# copyright の本文に、非商用に限る語を含む行があり、AI が行の前後を読んで確かめたものの記録。
+# キーは (部品の名前, 行)。値は、読んだ結果。法的な判断ではない
+# （docs/licenses.md の「部品のライセンス」）。
+# 記録に無い行を持つ部品は、`find_problems` が「要確認」にする。新しい部品や、書き換わった
+# copyright の行は、読んでから、ここと docs/licenses.md に足す。
+REVIEWED_NONCOMMERCIAL_LINES: Final[dict[tuple[str, str], str]] = {
+    (
+        "debianutils",
+        "allowed only for non-commercial distribution and only if you",
+    ): (
+        "SMAIL-GPL の第 3 条 (c) の括弧書き。ソースコードの入手先を案内して済ませる方法を、"
+        "配布が非商用で、バイナリだけを受け取った場合に限る、という意味に読める。"
+        "使うことを非商用に限る記述には読めない"
+    ),
+    (
+        "libselinux1",
+        'non-commercially developed program that may contain "bugs" (as that',
+    ): (
+        "public-domain の部分の免責の文。ソフトウェアが非商用で開発されたものだという説明に読める。"
+        "使うことを非商用に限る記述には読めない"
+    ),
+}
 
 # --- 問題の検査 --------------------------------------------------------------------------------
 
@@ -587,7 +705,65 @@ def find_problems(inventory: dict[str, Any]) -> list[Problem]:
         problems.append(
             Problem(kind, "OS", package["name"], package["version"], _os_license(package))
         )
+    for package in inventory["os"]:
+        # copyright の本文に非商用に限る語がある行は、読んだ記録が無ければ要確認。
+        # ライセンスの名前の判定（いいえ）や、配布の区分（main）では、通さない。
+        unread = [
+            line
+            for line in package.get("noncommercial_lines", [])
+            if (package["name"], line) not in REVIEWED_NONCOMMERCIAL_LINES
+        ]
+        if unread:
+            problems.append(
+                Problem("要確認", "OS", package["name"], package["version"], " / ".join(unread))
+            )
     return problems
+
+
+def basis_summary(inventory: dict[str, Any]) -> dict[str, Any]:
+    """「非商用に限らない」と判定した件数を、根拠ごとに数える。
+
+    1 つの数字にまとめると、名前で判定したものと、配布の区分（main）を根拠にしたものと、
+    判定していないもの（同梱された共有ライブラリ）の違いが見えなくなる。
+
+    Returns:
+        python_by_name・npm_by_name・os_by_name（ライセンスの名前で判定した件数）、
+        os_by_main（名前では判定できず、配布の区分が main であることを根拠にした件数）、
+        unjudged_libraries（共有ライブラリを同梱し、そのライセンスを判定していない部品の
+        (名前, 版, 個数) の並び）。
+    """
+    python = _merge_python(inventory["python"])
+
+    def by_name(text: str) -> bool:
+        return judge_license(text).commercial_limit == "いいえ"
+
+    os_by_name = sum(1 for p in inventory["os"] if by_name(_os_license(p)))
+    os_ok = sum(1 for p in inventory["os"] if _os_judgement(p).commercial_limit == "いいえ")
+    return {
+        "python_by_name": sum(1 for p in python if by_name(p["license"])),
+        "npm_by_name": sum(1 for p in inventory["npm"] if by_name(p["license"])),
+        "os_by_name": os_by_name,
+        "os_by_main": os_ok - os_by_name,
+        "unjudged_libraries": [
+            (p["name"], p["version"], len(p["bundled_libraries"]))
+            for p in python
+            if p["bundled_libraries"]
+        ],
+    }
+
+
+def describe_basis(summary: dict[str, Any]) -> list[str]:
+    """basis_summary の結果を、一覧と check の出力に出す行（先頭に「- 」を付けた文）にする。"""
+    libraries = "、".join(
+        f"{name} {version}（{count} 個）" for name, version, count in summary["unjudged_libraries"]
+    )
+    return [
+        f"名前で判定した部品: Python {summary['python_by_name']}・画面 {summary['npm_by_name']}"
+        f"・Ubuntu {summary['os_by_name']}",
+        f"配布の区分 main を根拠にした部品: Ubuntu {summary['os_by_main']}"
+        "（ライセンスの名前だけでは判定できなかったもの）",
+        f"判定していないもの（同梱された共有ライブラリ）: {libraries or 'なし'}",
+    ]
 
 
 # --- Markdown ----------------------------------------------------------------------------------
@@ -641,6 +817,7 @@ def render_components(
     problems = find_problems(inventory)
     noncommercial = [p for p in problems if p.kind == "非商用に限る"]
     unconfirmed = [p for p in problems if p.kind == "未確認"]
+    unread = [p for p in problems if p.kind == "要確認"]
 
     lines = [
         "# 出荷物の部品のライセンスの一覧（全件）",
@@ -653,8 +830,11 @@ def render_components(
         f"- 集めたイメージ: {image}",
         f"- 部品の数: Python {len(python)}・画面 {len(inventory['npm'])}"
         f"・Ubuntu {len(inventory['os'])}",
+        *[f"- {line}" for line in describe_basis(basis_summary(inventory))],
         f"- 非商用に限るライセンスの部品: {len(noncommercial)} 件",
         f"- ライセンスを確認できなかった部品: {len(unconfirmed)} 件",
+        "- 要確認の部品（本文に非商用に類する語があり、行を読んだ記録が無いもの）: "
+        f"{len(unread)} 件",
         "",
         "「非商用に限るか」は、ライセンスの名前だけで判定した結果です。「いいえ」は、名前が既知の"
         "業務で使える種類に当たり、非商用に限る語（NC・Non-Commercial・research only）を含まない"
@@ -798,24 +978,26 @@ def render_components(
             )
         )
 
-    installed = {(canonical_name(p["name"]), p["version"]) for p in python}
-    not_installed = [
-        p for p in (closure or []) if (canonical_name(p["name"]), p["version"]) not in installed
-    ]
+    not_installed, not_installed_without_reason = missing_packages(
+        closure or [], [{"name": p["name"], "version": p["version"]} for p in python]
+    )
     lines += [
         "",
         "## このイメージに入らない部品",
         "",
         "`uv.lock` にあるが、このイメージ（Linux）には入らない版です（別の OS 用の版など）。"
-        "環境の条件で外れます。",
+        "`uv.lock` のマーカー（環境の条件）を通らないと届かない部品だけが、ここに載ります。"
+        "マーカーなしで届くのにイメージに無い部品は、この表に載せず、"
+        "`scripts/collect-licenses.sh` が終了コード 2 で止まります。",
         "",
-        "| 名前 | 版 | 入手先 |",
-        "|---|---|---|",
+        "| 名前 | 版 | 入手先 | 外れる理由（`uv.lock` のマーカー） |",
+        "|---|---|---|---|",
     ]
-    for package in not_installed:
-        lines.append(_row([package["name"], package["version"], package["source"]]))
-    if not not_installed:
-        lines.append("| （なし） | | |")
+    for package in [*not_installed, *not_installed_without_reason]:
+        reason = "、".join(package["markers"]) or "（マーカーなしで届く。イメージに無い理由が不明）"
+        lines.append(_row([package["name"], package["version"], package["source"], reason]))
+    if not not_installed and not not_installed_without_reason:
+        lines.append("| （なし） | | | |")
 
     return "\n".join(lines) + "\n"
 
@@ -876,9 +1058,9 @@ def _build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--python", required=True)
         sub.add_argument("--os", required=True)
         sub.add_argument("--npm", required=True)
+        sub.add_argument("--uv-lock")
+        sub.add_argument("--group", action="append", default=[])
         if name == "render":
-            sub.add_argument("--uv-lock")
-            sub.add_argument("--group", action="append", default=[])
             sub.add_argument("--supplement")
             sub.add_argument("--collected-at", required=True)
             sub.add_argument("--image", required=True)
@@ -902,7 +1084,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "bundle":
         supplement = Path(args.supplement) if args.supplement else None
-        result = bundle_licenses(_environments(args.environment), Path(args.output), supplement)
+        try:
+            result = bundle_licenses(_environments(args.environment), Path(args.output), supplement)
+        except BundleError as error:
+            sys.stderr.write(f"ライセンス文を集められません: {error}\n")
+            return 1
         sys.stdout.write(
             f"ライセンス文を集めました: 部品 {result.copied_packages} 件"
             f"・ファイル {result.copied_files} 件"
@@ -924,7 +1110,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{problem.kind}: {problem.area} {problem.name} {problem.version}"
                 f"（{problem.license or '表記なし'}）\n"
             )
+        for line in describe_basis(basis_summary(inventory)):
+            sys.stdout.write(f"{line}\n")
         sys.stdout.write(f"問題のある部品: {len(problems)} 件\n")
+        if args.uv_lock:
+            closure = lock_closure(Path(args.uv_lock), args.group)
+            _, without_reason = missing_packages(closure, inventory["python"])
+            for package in without_reason:
+                sys.stdout.write(
+                    "イメージに無い部品（マーカー以外の理由）: "
+                    f"{package['name']} {package['version']}\n"
+                )
+            if without_reason:
+                # 一覧がイメージの中身を映していない。問題の有無と別に、確認の失敗として扱う。
+                return 2
         return 1 if problems else 0
 
     closure = lock_closure(Path(args.uv_lock), args.group) if args.uv_lock else None

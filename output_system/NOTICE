@@ -94,7 +94,8 @@ NOTICE（第三者の部品と AI モデルの表示）
   onnxruntime/LICENSE と onnxruntime/ThirdPartyNotices.txt にあります。
 - SentencePiece・tokenizers・flatbuffers（Apache License 2.0）。
 - PyTorch の CPU 版（BSD-3-Clause・Apache-2.0 など）と transformers（Apache License 2.0）。
-  翻訳モデルの変換のときだけ使います。
+  翻訳モデルの変換のときだけ使います。PyTorch の wheel に、GCC の OpenMP の実行時ライブラリ
+  （torch/lib/libgomp.so.1）が同梱されています。
 - PyAV（av。BSD-3-Clause）。wheel に、FFmpeg と、その依存の共有ライブラリ（libx264・libx265・
   libgnutls・libgmp など）が同梱されています。同梱の FFmpeg 自身のライセンスの表示は
   "LGPL version 3 or later" です。同梱の libx264・libx265 は、上流の公開元が GNU GPL で
