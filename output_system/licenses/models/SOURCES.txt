@@ -1,0 +1,32 @@
+AI モデルと、同梱のモデルのライセンス文の出どころ。取得日は 2026-12-03。
+GitHub から取得したものは、コミットで固定した URL にしています（2026-12-04 に、ブランチの先頭から
+取得した内容と、コミットで固定した URL の内容が、バイト単位で同じであることを確かめました）。
+
+whisper-LICENSE.txt
+  内容: OpenAI の Whisper の LICENSE（MIT。Copyright (c) 2022 OpenAI）
+  取得元: https://raw.githubusercontent.com/openai/whisper/6e3be77e1a105e59086e3e21ff5f609fd6fa89a5/LICENSE
+  版: コミット 6e3be77e1a105e59086e3e21ff5f609fd6fa89a5（2022-09-21）
+  SHA-256（whisper-LICENSE.txt）: b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d
+  補足: アプリが使う文字起こしのモデル（Systran/faster-whisper-small.en）の配布元には、LICENSE のファイルが
+        ありません（ファイルは .gitattributes・README.md・config.json・model.bin・tokenizer.json・vocabulary.txt）。
+        元のモデル（openai/whisper-small.en）の開発元の LICENSE を同梱します。
+
+qwen3-4b-LICENSE.txt
+  内容: Qwen3-4B-GGUF の LICENSE（Apache License 2.0。Copyright 2025 Alibaba Cloud）
+  取得元: https://huggingface.co/Qwen/Qwen3-4B-GGUF/raw/bc640142c66e1fdd12af0bd68f40445458f3869b/LICENSE
+  版: Hugging Face のリポジトリのコミット bc640142c66e1fdd12af0bd68f40445458f3869b（models.toml と同じ版）
+  SHA-256（qwen3-4b-LICENSE.txt）: 5de36594c10839788a8c589443a8ef9d8b8d17c65a1b5807206ae037fc36c6bd
+  補足: アプリが入手するファイルは Qwen3-4B-Q4_K_M.gguf だけで、LICENSE は入手しません（models.toml）。
+
+silero-vad-LICENSE.txt
+  内容: Silero VAD の LICENSE（MIT。Copyright (c) 2020-present Silero Team）
+  取得元: https://raw.githubusercontent.com/snakers4/silero-vad/caddb3b7ce1dee88a14d5621a0e9a8fdeb2c2c48/LICENSE
+  版: コミット caddb3b7ce1dee88a14d5621a0e9a8fdeb2c2c48（2020-11-23）
+  SHA-256（silero-vad-LICENSE.txt）: 2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b
+  補足: faster-whisper の wheel が、音声の区切りの検出に使う ONNX 形式のモデル（faster_whisper/assets/silero_vad_v6.onnx）を同梱しています。
+
+FuguMT（翻訳モデル）の LICENSE ファイルは、配布元（https://huggingface.co/staka/fugumt-en-ja）にありません。
+ライセンスは CC BY-SA 4.0 とだけ、モデルカードの先頭（license: cc-by-sa-4.0）に表示されています。
+CC BY-SA 4.0 の文面は、次の URL にあります。同梱しません（CC BY-SA 4.0 は、ライセンスの文面の代わりに
+URL を示してよいと定めています。第 3 条 (a)(2)）。
+  https://creativecommons.org/licenses/by-sa/4.0/legalcode.en

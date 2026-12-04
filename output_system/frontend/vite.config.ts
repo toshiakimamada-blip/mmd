@@ -17,6 +17,12 @@ export default defineConfig({
     // アプリサーバーが付ける応答ヘッダー（CSP）は、画像とフォントをアプリ自身のファイルに限り、
     // data: を止める。埋め込むと、その画像やフォントが表示されなくなる。
     assetsInlineLimit: 0,
+    // ビルドに取り込んだ依存（react・react-router など）の、ライセンス文の一覧を書き出す。
+    // 取り込んだコードは、ビルドで 1 つのスクリプトにまとまり、ライセンス文のコメントも残らない。
+    // MIT などが求める、著作権の表示とライセンス文の同梱を、この一覧が受け持つ。
+    // 出力先は dist/licenses/frontend.txt。アプリサーバーは、画面のファイルと同じく /licenses/frontend.txt で配る。
+    // 中身は Markdown だが、拡張子を .md にすると、ブラウザーが表示せずに保存を始めることがあるため .txt にする。
+    license: { fileName: 'licenses/frontend.txt' },
   },
   server: {
     // 開発サーバーを使うときの接続先。アプリサーバー（3001）へ /api と /ws を中継する。

@@ -1,0 +1,9 @@
+このフォルダーの LICENSE は、配布元のリポジトリの同じ版から取得した、tokenizers のライセンス文です。
+tokenizers の wheel（PyPI）には、ライセンス文のファイルが入っていないため、補っています。
+
+部品: tokenizers 0.23.3（ライセンス: Apache Software License。PyPI のメタデータの表記）
+取得元: https://raw.githubusercontent.com/huggingface/tokenizers/v0.23.3/LICENSE
+配布元のリポジトリ: https://github.com/huggingface/tokenizers
+版: タグ v0.23.3
+取得日: 2026-12-03
+SHA-256（LICENSE）: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4

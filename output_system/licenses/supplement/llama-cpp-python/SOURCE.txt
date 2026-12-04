@@ -1,0 +1,14 @@
+このフォルダーの LICENSE.llama.cpp は、llama.cpp のライセンス文です。
+llama-cpp-python の wheel（イメージの中で、PyPI のソースから組み立てたもの）の共有ライブラリ
+（llama_cpp/lib の libllama・libggml）は、llama.cpp から組み立てられます。wheel のライセンス文
+（LICENSE.md）は llama-cpp-python 自身（MIT。Copyright (c) 2023 Andrei Betlen）のもので、
+llama.cpp のライセンス文は入っていません。そのため、補っています。
+
+部品: llama-cpp-python 0.3.36（ライセンス: MIT。PyPI のメタデータの表記）
+取り込まれた部品: llama.cpp（MIT。Copyright (c) 2023-2026 The ggml authors）
+取得元: https://raw.githubusercontent.com/ggml-org/llama.cpp/0c1e57098bba43ac29e6e3b677cdceebdd22334f/LICENSE
+版: コミット 0c1e57098bba43ac29e6e3b677cdceebdd22334f
+  （llama-cpp-python v0.3.36 の vendor/llama.cpp が指すコミット。
+   https://github.com/abetlen/llama-cpp-python/tree/v0.3.36/vendor で確かめた）
+取得日: 2026-12-03
+SHA-256（LICENSE.llama.cpp）: 94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d

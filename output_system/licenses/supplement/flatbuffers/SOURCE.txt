@@ -1,0 +1,9 @@
+このフォルダーの LICENSE は、配布元のリポジトリの同じ版から取得した、flatbuffers のライセンス文です。
+flatbuffers の wheel（PyPI）には、ライセンス文のファイルが入っていないため、補っています。
+
+部品: flatbuffers 25.12.19（ライセンス: Apache 2.0。PyPI のメタデータの表記）
+取得元: https://raw.githubusercontent.com/google/flatbuffers/v25.12.19/LICENSE
+配布元のリポジトリ: https://github.com/google/flatbuffers
+版: タグ v25.12.19
+取得日: 2026-12-03
+SHA-256（LICENSE）: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30

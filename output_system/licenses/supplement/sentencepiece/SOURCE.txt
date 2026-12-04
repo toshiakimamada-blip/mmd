@@ -1,0 +1,9 @@
+このフォルダーの LICENSE は、配布元のリポジトリの同じ版から取得した、sentencepiece のライセンス文です。
+sentencepiece の wheel（PyPI）には、ライセンス文のファイルが入っていないため、補っています。
+
+部品: sentencepiece 0.2.2（ライセンス: Apache-2.0。PyPI のメタデータの表記）
+取得元: https://raw.githubusercontent.com/google/sentencepiece/v0.2.2/LICENSE
+配布元のリポジトリ: https://github.com/google/sentencepiece
+版: タグ v0.2.2
+取得日: 2026-12-03
+SHA-256（LICENSE）: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
