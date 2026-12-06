@@ -40,6 +40,10 @@ CHECK_DOCS: dict[str, dict] = {
             "Microsoft Edge について",  # Edge の設定の左の一覧の項目（版の確認）
         },
     },
+    "check-usability.md": {
+        "headings": ["課題", "観察する項目", "合否の基準", "確認の結果の記録"],
+        "external_labels": set(),
+    },
 }
 
 # 手順書に書いてはいけないもの。画面の操作だけで済む手順書に、コマンドの入力を持ち込まない。
@@ -225,3 +229,27 @@ def test_should_reach_every_check_doc_from_the_docs_entrance():
 
     for name in CHECK_DOCS:
         assert name in targets, f"docs/README.md から {name} へのリンクがありません"
+
+
+def test_should_not_teach_the_operation_in_the_task_card():
+    """
+    【テスト対象】check-usability.md の「課題」の節（操作する人に渡す課題カード）
+    【テスト内容】課題の節に、「」で囲んだ画面の文言（ボタンの名前など）があるかを探す
+    【期待結果】無い。課題は、やりたいことだけを書く。ボタンの名前を書くと、説明書になり、
+                説明書なしで操作できるかを確かめられなくなる
+    """
+    card = section_of(read_doc("check-usability.md"), "課題")
+
+    assert re.search(r"「[^」\n]+」", card) is None, "課題の節に、画面の文言があります"
+
+
+def test_should_decide_pass_or_fail_by_whether_the_user_finished_alone():
+    """
+    【テスト対象】check-usability.md の「合否の基準」の節
+    【テスト内容】合格の条件と、助けとみなすことが書かれているかを見る
+    【期待結果】利用者が自分で最後までできたことを合格とし、助けの意味が書かれている
+    """
+    criteria = section_of(read_doc("check-usability.md"), "合否の基準")
+
+    assert "自分で最後まで" in criteria
+    assert "助け" in criteria

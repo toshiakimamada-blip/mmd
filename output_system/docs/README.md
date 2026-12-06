@@ -11,4 +11,5 @@
 | 手順書 | 確かめること | 所要時間の目安 |
 |---|---|---|
 | [check-real-audio.md](check-real-audio.md) | Windows の Edge で、動画・Teams や Zoom の会議・マイクの音声が字幕になること | 約 40 分 |
+| [check-usability.md](check-usability.md) | 説明書を読まずに、会議の開始から要約の表示まで、自分で操作できること（先にこの確認を行う） | 約 40 分 |
 | [measure-early.md](measure-early.md) | 字幕の遅れ・最初の字幕までの時間・メモリを、自分の PC で先に測ること（参考の測定） | 約 30 分 |
