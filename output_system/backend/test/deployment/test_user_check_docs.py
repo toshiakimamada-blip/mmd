@@ -44,12 +44,40 @@ CHECK_DOCS: dict[str, dict] = {
         "headings": ["課題", "観察する項目", "合否の基準", "確認の結果の記録"],
         "external_labels": set(),
     },
+    "check-autostart.md": {
+        "headings": ["確かめる手順", "確かめる項目", "立ち上がらないとき", "確認の結果の記録"],
+        "external_labels": {
+            # Windows の画面の文言（Windows 10・11 の日本語表示）。利用者の PC では、未確認
+            "スタート",
+            "電源",
+            "再起動",
+            "シャットダウン",
+            "設定",
+            "スタートアップ",
+            # Docker Desktop の画面の文言。公式の文書（Settings の General、Containers の
+            # 一覧）で確かめた。利用者の PC では、未確認
+            "Docker Desktop",
+            "Containers",
+            "General",
+            "Start Docker Desktop when you sign in to your computer",
+            # Edge の、ページが開かないときの表示。版で変わる。確かめていないため、
+            # 手順書は「のような表示」と書いている
+            "このページに到達できません",
+            "接続が拒否されました",
+        },
+    },
 }
 
 # 手順書に書いてはいけないもの。画面の操作だけで済む手順書に、コマンドの入力を持ち込まない。
+# Docker Desktop・WSL などの製品の名前は、書いてよい。禁じるのは、コマンドの形（小文字の docker と
+# 副コマンド、curl など）と、コマンドを入力する画面の名前。大文字と小文字は区別する。
+# コードのブロックも禁じる（コマンドを書き写させる形になる）。ただし、図（mermaid のブロック）は
+# コマンドではないため、書いてよい。
 FORBIDDEN_PATTERNS = {
-    r"```": "コードのブロック（コマンドを書き写させる形）",
-    r"\bdocker\b": "Docker のコマンド（コンテナの操作）",
+    r"`docker\b": "コードの書き方の docker（コマンド）",
+    r"\bdocker\s+(run|exec|compose|ps|stop|start|restart|logs|inspect|cp|build|up|down)\b": (
+        "Docker のコマンド（コンテナの操作）"
+    ),
     r"\bcurl\b": "curl コマンド",
     r"\bsudo\b": "管理者権限でのコマンド",
     r"\bwsl\s+-": "wsl のコマンド",
@@ -57,6 +85,23 @@ FORBIDDEN_PATTERNS = {
     r"ターミナル": "コマンドを入力する画面",
     r"PowerShell": "コマンドを入力する画面",
 }
+
+
+def code_blocks_other_than_diagrams(text: str) -> list[str]:
+    """``` で囲まれたブロックのうち、図（mermaid）ではないものの、書き出しの行を返す。"""
+    opened: str | None = None
+    found: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("```"):
+            continue
+        if opened is None:
+            opened = stripped
+            if stripped != "```mermaid":
+                found.append(stripped)
+        else:
+            opened = None
+    return found
 
 
 def strip_comments(source: str) -> str:
@@ -125,10 +170,9 @@ def test_should_ask_for_screen_operations_only(name: str):
     """
     text = read_doc(name)
 
+    assert code_blocks_other_than_diagrams(text) == [], f"{name} に、コードのブロックがあります"
     for pattern, meaning in FORBIDDEN_PATTERNS.items():
-        assert re.search(pattern, text, flags=re.IGNORECASE) is None, (
-            f"{name} に、{meaning}があります（{pattern}）"
-        )
+        assert re.search(pattern, text) is None, f"{name} に、{meaning}があります（{pattern}）"
 
 
 @pytest.mark.parametrize("name", sorted(CHECK_DOCS))
@@ -253,3 +297,16 @@ def test_should_decide_pass_or_fail_by_whether_the_user_finished_alone():
 
     assert "自分で最後まで" in criteria
     assert "助け" in criteria
+
+
+def test_should_say_that_the_docker_setting_is_not_confirmed_on_the_users_pc():
+    """
+    【テスト対象】check-autostart.md の「立ち上がらないとき」の節
+    【テスト内容】利用者の PC で未確認であることと、開発を担う AI に頼む道が書かれているかを見る
+    【期待結果】未確認の旨がある。画面で行える範囲を超えるときは、開発を担う AI に頼む形になっている
+                （Docker の自動起動が有効かは、利用者の PC で確かめていないため）
+    """
+    guide = section_of(read_doc("check-autostart.md"), "立ち上がらないとき")
+
+    assert "未確認" in guide
+    assert "開発を担う AI" in guide
