@@ -1,4 +1,4 @@
-"""利用者が実機で確かめる手順書（docs/check-*.md）のテスト。
+"""利用者が実機で確かめる手順書（docs/check-*.md）と、測る手順書（docs/measure-*.md）のテスト。
 
 確かめること
 - 手順書が、コマンドの入力・コードのブロック・コンテナを操作させる語を持たず、画面の操作だけで
@@ -22,6 +22,7 @@ Windows の Edge・Teams・PC の再起動での動きは、利用者が確か�
 
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,25 @@ CHECK_DOCS: dict[str, dict] = {
         "headings": ["確かめる手順", "確かめる項目", "結果の伝え方", "立ち上がらないとき"],
     },
 }
+
+# 測る手順書（docs/measure-*.md）。check-*.md と同じ検査（画面の操作だけで書かれている・「」が画面の
+# 文言と一致する、など）を受ける。
+MEASURE_DOCS: dict[str, dict] = {
+    "measure-real-use.md": {
+        "headings": [
+            "結論と、かかる時間",
+            "測る目標",
+            "手順",
+            "質問を押す時機",
+            "結果の伝え方",
+            "うまくいかないとき",
+            "開発を担う AI へ",
+        ],
+    },
+}
+
+# 利用者が読む手順書のすべて。形の検査は、この全部に行う。
+USER_DOCS: dict[str, dict] = {**CHECK_DOCS, **MEASURE_DOCS}
 
 # 画面のボタン名・項目名を変えた展開コピーで、照合が失敗することを確かめる 4 つ（変更前, 変更後）。
 RENAMED_LABELS = {
@@ -252,7 +272,7 @@ def app_labels() -> set[str]:
     return read_labels(FRONTEND_SRC)
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_ask_for_screen_operations_only(name: str):
     """
     【テスト対象】手順書の本文
@@ -267,7 +287,7 @@ def test_should_ask_for_screen_operations_only(name: str):
         assert re.search(pattern, text) is None, f"{name} に、{meaning}があります（{pattern}）"
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_quote_only_labels_that_match_the_screen_exactly(name: str, app_labels: set[str]):
     """
     【テスト対象】手順書の「」で囲んだ文言
@@ -286,7 +306,7 @@ def test_should_quote_only_labels_that_match_the_screen_exactly(name: str, app_l
     )
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_not_wrap_screen_labels_in_the_outside_brackets(name: str, app_labels: set[str]):
     """
     【テスト対象】手順書の『』で囲んだ語（Edge・Windows・Docker Desktop の画面の語）
@@ -310,7 +330,7 @@ def test_should_fail_when_a_button_name_is_changed_in_the_app(before: str, after
     """
     copy = tmp_path / "src"
     shutil.copytree(FRONTEND_SRC, copy)
-    quoting = [name for name in CHECK_DOCS if before in APP_LABEL.findall(read_doc(name))]
+    quoting = [name for name in USER_DOCS if before in APP_LABEL.findall(read_doc(name))]
 
     assert before in read_labels(FRONTEND_SRC), f"変える前の画面に「{before}」がありません"
     assert quoting, f"「{before}」を書いた手順書がありません（このテストの前提が崩れています）"
@@ -322,7 +342,7 @@ def test_should_fail_when_a_button_name_is_changed_in_the_app(before: str, after
         assert before in unknown_app_labels(read_doc(name), renamed_labels), name
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_not_carry_internal_identifiers(name: str):
     """
     【テスト対象】手順書と、結果の記録の雛形（check-results.md）の本文
@@ -335,7 +355,7 @@ def test_should_not_carry_internal_identifiers(name: str):
             assert re.search(pattern, text) is None, f"{target} に、{meaning}があります"
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_explain_the_word_container_when_it_first_appears(name: str):
     """
     【テスト対象】手順書の「コンテナ」という語
@@ -351,7 +371,7 @@ def test_should_explain_the_word_container_when_it_first_appears(name: str):
         )
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_have_the_required_sections(name: str):
     """
     【テスト対象】手順書の見出し
@@ -360,13 +380,13 @@ def test_should_have_the_required_sections(name: str):
     """
     names = headings_of(read_doc(name))
 
-    for heading in CHECK_DOCS[name]["headings"]:
+    for heading in USER_DOCS[name]["headings"]:
         assert any(item.startswith(heading) for item in names), (
             f"{name} に見出し「{heading}」がありません"
         )
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_tell_the_user_to_report_results_in_chat_instead_of_writing_them(name: str):
     """
     【テスト対象】手順書の「結果の伝え方」の節と、手順書の表
@@ -393,7 +413,7 @@ def test_should_have_a_result_table_per_manual_in_the_results_file():
     """
     text = RESULTS_DOC.read_text(encoding="utf-8")
 
-    for name in CHECK_DOCS:
+    for name in USER_DOCS:
         headers = table_headers(section_of(text, name))
         assert any(RESULT_COLUMNS <= set(row) for row in headers), (
             f"check-results.md の「{name}」の節に、"
@@ -401,7 +421,7 @@ def test_should_have_a_result_table_per_manual_in_the_results_file():
         )
 
 
-@pytest.mark.parametrize("name", sorted(CHECK_DOCS))
+@pytest.mark.parametrize("name", sorted(USER_DOCS))
 def test_should_link_only_to_files_that_exist(name: str):
     """
     【テスト対象】手順書の中の相対リンク
@@ -428,6 +448,18 @@ def test_should_register_every_check_doc_in_this_test():
     assert on_disk == set(CHECK_DOCS)
 
 
+def test_should_register_every_measure_doc_in_this_test():
+    """
+    【テスト対象】docs/measure-*.md と、このテストの MEASURE_DOCS
+    【テスト内容】docs の measure-*.md の一覧と、MEASURE_DOCS を突き合わせる
+    【期待結果】一致する。測る手順書を足したのに、このテストへ登録しないと、失敗する
+                （登録していない手順書は、どの検査も受けないため）
+    """
+    on_disk = {path.name for path in DOCS_DIR.glob("measure-*.md")}
+
+    assert on_disk == set(MEASURE_DOCS)
+
+
 def test_should_reach_every_check_doc_from_the_docs_entrance():
     """
     【テスト対象】入口の docs/README.md
@@ -438,7 +470,7 @@ def test_should_reach_every_check_doc_from_the_docs_entrance():
     text = DOCS_README.read_text(encoding="utf-8")
     targets = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text)
 
-    for name in CHECK_DOCS:
+    for name in USER_DOCS:
         assert name in targets, f"docs/README.md から {name} へのリンクがありません"
     assert targets.index("check-usability.md") < targets.index("check-real-audio.md")
 
@@ -505,3 +537,76 @@ def test_should_leave_out_the_ai_part_when_checking_the_users_part():
     assert "未確認" not in guide
     assert "手順 1 の本文" in guide
     assert "手順 2 の本文" in guide
+
+
+def _tools_cutoff_minutes() -> float:
+    """集計コマンドの、打ち切りの基準時刻の既定（会議の終了の何分前か）。"""
+    tools = str(OUTPUT_SYSTEM / "tools")
+    if tools not in sys.path:
+        sys.path.append(tools)
+    from measure_report.delay_judgement import DEFAULT_CUTOFF_MINUTES
+
+    return DEFAULT_CUTOFF_MINUTES
+
+
+def test_should_tell_the_last_time_to_press_the_question_button_from_the_tools_cutoff():
+    """
+    【テスト対象】measure-real-use.md の「質問を押す時機」の節と、集計コマンドの打ち切りの基準時刻
+    【テスト内容】手順書が示す、会議中に押してよい最後の時機（会議の開始から ○ 時間 ○ 分）と、
+                  「会議の終了の ○ 分前」を取り出し、集計コマンドの既定の値と比べる
+    【期待結果】手順書の「○ 分前」が集計コマンドの既定と同じ。最後の時機が、2 時間から基準時刻を
+                引いた時刻以前（押した質問が、戻るかを確かめられる）
+    """
+    section = section_of(read_doc("measure-real-use.md"), "質問を押す時機")
+    cutoff = _tools_cutoff_minutes()
+
+    last = re.search(r"開始から\s*(\d+) 時間 (\d+) 分まで", section)
+    before = re.search(r"会議の終了の\s*(\d+) 分前", section)
+
+    assert before is not None and last is not None
+    assert float(before.group(1)) == cutoff
+    last_minutes = int(last.group(1)) * 60 + int(last.group(2))
+    assert last_minutes <= 120 - cutoff
+
+
+def test_should_name_all_four_times_to_press_the_question_button():
+    """
+    【テスト対象】measure-real-use.md の「質問を押す時機」の表
+    【テスト内容】表の行を数え、押す場所を見る
+    【期待結果】4 回（会議中に 2 回、要約の作成中に 1 回、要約ができたあとに 1 回）が書かれ、
+                会議中の 2 回は「会議中」の画面、あとの 2 回は「会議の記録」の画面にある
+    """
+    section = section_of(read_doc("measure-real-use.md"), "質問を押す時機")
+
+    rows = [line for line in section.splitlines() if re.match(r"\| \d 回目 \|", line)]
+
+    assert len(rows) == 4
+    assert [row.count("「会議中」の画面") for row in rows] == [1, 1, 0, 0]
+    assert [row.count("「会議の記録」の画面") for row in rows] == [0, 0, 1, 1]
+
+
+def test_should_warn_the_ai_that_the_question_button_may_not_exist_yet():
+    """
+    【テスト対象】measure-real-use.md の「開発を担う AI へ」の節
+    【テスト内容】質問を作るボタンが画面にあるかを、測定の前に確かめる旨が書かれているかを見る
+    【期待結果】書かれている。ボタンが画面に無いままでは、利用者が手順を行えないため
+                （ボタンが画面に加わったら、この検査は直す）
+    """
+    section = section_of(read_doc("measure-real-use.md"), "開発を担う AI へ")
+
+    assert "質問を作るボタン" in section
+    assert "確かめます" in section
+    assert "暫定版" in section
+
+
+def test_should_keep_the_ai_part_out_of_the_users_part_of_the_measure_doc():
+    """
+    【テスト対象】measure-real-use.md の、利用者向けの部分（開発を担う AI へ、の節を除く）
+    【テスト内容】利用者向けの部分に、ログ・集計コマンド・出力先の作業フォルダの語があるかを探す
+    【期待結果】無い。利用者に、AI の作業の手順を読ませない
+                （AI が行うことは、「測定のあとに、AI が行うこと」の節で、結果だけを伝える）
+    """
+    users = users_part(read_doc("measure-real-use.md"))
+
+    for word in ("集計コマンド", "出力先の作業フォルダ", "ログを取り出し"):
+        assert word not in users, word
