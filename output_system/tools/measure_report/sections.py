@@ -30,7 +30,7 @@ AI モデルの読み込みによる区間
 - 字幕が区間の内か外かは、字幕を画面へ送った日時で決める。区間は両端を含む。
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -162,6 +162,7 @@ def extract_sections(
     *,
     limit_s: float,
     cutoff_s: float | None,
+    server_starts: Sequence[float] = (),
 ) -> list[Section]:
     """会議 1 件の、3 種類の区間を切り出す。始まりの早い順に返す。
 
@@ -174,6 +175,9 @@ def extract_sections(
         cutoff_s: 打ち切りの基準時刻（会議の終了の 10 分前。エポック秒）。これより後に受け付けた
             質問の区間は、会議の終了までに戻らなくても、判定から除いたままにする。None なら、
             すべての質問の区間が、戻らなければ目標に届かない。
+        server_starts: アプリサーバーが起動した日時（runtime の「Started server process」）。
+            作るのをやめた記録が無い要約を、アプリの起動し直しで止まったものとして扱うため。
+            `docker logs` は、アプリが起動し直しても、前の起動のログを残す。
     """
     start = meeting.started_s
     end = meeting.ended_s
@@ -189,7 +193,7 @@ def extract_sections(
         if job.kind == QUESTION_JOB:
             section = _question_section(job, start, end, timeline, limit_s, cutoff_s)
         elif job.kind == SUMMARY_JOB and job.meeting_id != meeting.meeting_id:
-            section = _other_summary_section(job, start, end, timeline, limit_s)
+            section = _other_summary_section(job, start, end, timeline, limit_s, server_starts)
         else:
             continue
         if section is not None:
@@ -259,18 +263,22 @@ def _other_summary_section(
     meeting_end: float,
     timeline: list[tuple[float, float]],
     limit_s: float,
+    server_starts: Sequence[float] = (),
 ) -> Section | None:
     """会議の開始の時点で作成中（ブロックの途中）だった、ほかの会議の要約の区間。
 
     作成中でなければ None。原因が終わった時点は、その要約が作るのをやめた時点（待機中へ戻った・
-    順番を譲った・終了した）。そのやめた記録が無ければ None。
+    順番を譲った・終了した）。やめた記録が無くても、そのあとにアプリが起動し直していれば、
+    起動し直した時点で止まったものとする（生成ワーカーは、アプリサーバーの子のプロセスのため）。
+    やめた記録も、起動し直しも無ければ None（戻らなかった区間になる）。
     """
     for run_start, run_stop in job.run_spans():
-        if run_start <= meeting_start and (run_stop is None or run_stop > meeting_start):
+        stop = _stopped_at(run_start, run_stop, server_starts)
+        if run_start <= meeting_start and (stop is None or stop > meeting_start):
             return _closed_section(
                 KIND_OTHER_SUMMARY,
                 meeting_start,
-                run_stop,
+                stop,
                 meeting_end,
                 timeline,
                 limit_s,
@@ -278,6 +286,15 @@ def _other_summary_section(
                 source_meeting_id=job.meeting_id,
             )
     return None
+
+
+def _stopped_at(
+    run_start: float, run_stop: float | None, server_starts: Sequence[float]
+) -> float | None:
+    """作成ジョブが作るのをやめた日時。記録のやめた時点と、そのあとの最初の起動し直しの、早いほう。"""
+    restart = next((at for at in sorted(server_starts) if at > run_start), None)
+    candidates = [at for at in (run_stop, restart) if at is not None]
+    return min(candidates) if candidates else None
 
 
 def _model_load_section(

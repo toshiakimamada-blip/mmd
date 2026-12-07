@@ -147,12 +147,24 @@ def build_meeting_report(
 ) -> MeetingReport:
     """会議 1 件の判定を、すべて求める。"""
     jobs = list(result.jobs.values())
-    delay = judge_delay(meeting, jobs, limit_s=limit_s, cutoff_minutes=cutoff_minutes)
+    delay = judge_delay(
+        meeting,
+        jobs,
+        limit_s=limit_s,
+        cutoff_minutes=cutoff_minutes,
+        server_starts=result.server_start_times,
+    )
     continuity = judge_continuity(meeting, result, delay, jobs, gap_limit_s=gap_limit_s)
     rows = creation_rows(meeting, jobs)
     startup = judge_startup_wait(meeting)
     memory = evaluate_memory(meeting)
-    raw_sections = extract_sections(meeting, jobs, limit_s=limit_s, cutoff_s=delay.cutoff_s)
+    raw_sections = extract_sections(
+        meeting,
+        jobs,
+        limit_s=limit_s,
+        cutoff_s=delay.cutoff_s,
+        server_starts=result.server_start_times,
+    )
     items = [
         _delay_item(meeting, delay),
         _continuity_item(continuity),

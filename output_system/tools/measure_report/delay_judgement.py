@@ -21,7 +21,7 @@
 結果は「目標に届いた」「目標に届かない」「測り直し」の 3 つ。
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from statistics import median
 from typing import Final
@@ -165,6 +165,7 @@ def judge_delay(
     limit_s: float = DEFAULT_LIMIT_SECONDS,
     cutoff_minutes: float = DEFAULT_CUTOFF_MINUTES,
     window_seconds: float = WINDOW_SECONDS,
+    server_starts: Sequence[float] = (),
 ) -> DelayJudgement:
     """会議 1 件の、字幕の遅れを判定する。
 
@@ -174,9 +175,12 @@ def judge_delay(
         limit_s: 字幕の遅れの目標（秒）。ちょうどは目標以内に数える。
         cutoff_minutes: 打ち切りの基準時刻。会議の終了の何分前か。
         window_seconds: 判定の対象にする、会議の開始からの時間（秒）。
+        server_starts: アプリサーバーが起動した日時（sections.extract_sections を参照）。
     """
     cutoff = None if meeting.ended_s is None else meeting.ended_s - cutoff_minutes * 60
-    raw = extract_sections(meeting, jobs, limit_s=limit_s, cutoff_s=cutoff)
+    raw = extract_sections(
+        meeting, jobs, limit_s=limit_s, cutoff_s=cutoff, server_starts=server_starts
+    )
     merged = merge_sections(raw)
     sent = _sent_times(meeting)
     outcomes = tuple(_outcome(group, meeting, sent) for group in merged)

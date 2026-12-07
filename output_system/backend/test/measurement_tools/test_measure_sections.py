@@ -19,7 +19,11 @@ def extract(builder: LogBuilder, *, cutoff: float | None = CUTOFF):
     result = log_reader.read_logs(builder.lines())
     meeting = result.meetings[MEETING]
     return sections.extract_sections(
-        meeting, result.jobs.values(), limit_s=10.0, cutoff_s=cutoff
+        meeting,
+        result.jobs.values(),
+        limit_s=10.0,
+        cutoff_s=cutoff,
+        server_starts=result.server_start_times,
     ), meeting
 
 
@@ -299,6 +303,59 @@ class TestOtherMeetingSummarySection:
 
         summary = only(found, sections.KIND_OTHER_SUMMARY)
         assert (summary.cause_end_s, summary.returned, summary.must_return) == (None, False, True)
+
+    def test_should_not_count_a_summary_stopped_by_an_app_restart_before_the_meeting(self):
+        """
+        【テスト対象】extract_sections（アプリの起動し直しより前に、作成中だった要約）
+        【テスト内容】ほかの会議の要約が、作り始めた記録だけを残し（やめた記録が無い）、そのあとに
+                    アプリが起動し直され（Started server process）、そのあとで会議が始まる。
+                    docker logs は、起動し直す前のログも残す
+        【期待結果】会議の開始の時点で、その要約は動いていないので、区間にならないこと
+                    （起動し直しを見ないと、古い要約を作成中と取り違える。実機のログで見つかった誤り）
+        """
+        builder = base_meeting()
+        builder.job("summary", OTHER_MEETING, "s1", accepted=-4000, started=-3900)
+        builder.runtime("Started server process [1]", -1000)
+
+        found, _ = extract(builder)
+
+        assert sections.KIND_OTHER_SUMMARY not in {section.kind for section in found}
+
+    def test_should_end_the_cause_at_an_app_restart_after_the_meeting_started(self):
+        """
+        【テスト対象】extract_sections（会議の途中でアプリが起動し直された要約）
+        【テスト内容】会議の開始の時点で作成中だった要約に、やめた記録が無く、
+                    会議の開始の 100 秒後にアプリが起動し直された
+        【期待結果】原因が終わった時点は、起動し直した 100 秒後になること
+        """
+        builder = base_meeting()
+        builder.job("summary", OTHER_MEETING, "s1", accepted=-400, started=-300)
+        builder.runtime("Started server process [1]", 100)
+
+        found, _ = extract(builder)
+
+        assert only(found, sections.KIND_OTHER_SUMMARY).cause_end_s == epoch(100)
+
+    def test_should_prefer_the_recorded_stop_when_it_is_earlier_than_a_restart(self):
+        """
+        【テスト対象】extract_sections（やめた記録と、起動し直しの両方がある要約）
+        【テスト内容】要約が 60 秒に後回しになり、その後 500 秒にアプリが起動し直された
+        【期待結果】原因が終わった時点は、記録のある 60 秒になること
+        """
+        builder = base_meeting()
+        builder.job(
+            "summary",
+            OTHER_MEETING,
+            "s1",
+            accepted=-400,
+            started=-300,
+            stops=[("job_postponed", 60, None)],
+        )
+        builder.runtime("Started server process [1]", 500)
+
+        found, _ = extract(builder)
+
+        assert only(found, sections.KIND_OTHER_SUMMARY).cause_end_s == epoch(60)
 
     def test_should_ignore_a_summary_of_the_same_meeting(self):
         """

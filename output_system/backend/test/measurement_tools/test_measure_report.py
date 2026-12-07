@@ -392,6 +392,25 @@ class TestSectionTable:
         assert [row[0] for row in rows] == ["AI モデルの読み込み＋質問の作成"]
 
 
+class TestStaleJobBeforeRestart:
+    """アプリが起動し直される前の作成ジョブを、いまの会議の区間に数えないこと。"""
+
+    def test_should_not_name_the_other_meeting_summary_for_a_job_left_by_a_restart(self):
+        """
+        【テスト対象】render_report（起動し直しの前の要約）
+        【テスト内容】docker logs に、前の起動で作り始めたまま終わりの記録が無い要約と、アプリの
+                    起動し直しがあり、そのあとに、問題の無い会議が始まる
+        【期待結果】除く区間の種類に「ほかの会議の要約」が出ず、AI モデルの読み込みだけになること
+        """
+        builder = good_meeting()
+        builder.job("summary", OTHER_MEETING, "old", accepted=-5000, started=-4900)
+        builder.runtime("Started server process [1]", -1000)
+
+        rows = table_rows(render(builder), "区間の種類")
+
+        assert "ほかの会議の要約" not in "".join(row[0] for row in rows)
+
+
 class TestTrend:
     """字幕の遅れの推移。"""
 
