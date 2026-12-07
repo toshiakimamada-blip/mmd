@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""アプリの処理ログから、会議ごとの測定値を集計して、Markdown で出す。
+"""アプリの処理ログから、実際に使う状態の性能測定の報告書（Markdown）を作る。
 
 読むのは、コンテナの標準出力に出たログ（JSON 1 行）。`docker logs` の出力をそのまま渡せる。
 JSON でない行（起動の知らせ、部品の警告など）と、使わない種類の JSON の行（接続ログなど）は
@@ -11,15 +11,15 @@ JSON でない行（起動の知らせ、部品の警告など）と、使わな
         | python3 -I tools/summarize_processing_log.py
     python3 -I tools/summarize_processing_log.py app.log
     python3 -I tools/summarize_processing_log.py app.log --meeting 0123456789abcdef0123456789abcdef
+    python3 -I tools/summarize_processing_log.py app.log -o report.md
 
-集計する値（会議ごと）
-- 字幕の件数と、字幕の遅れ（`subtitle_sent` の `duration_ms`）の中央値・95 パーセンタイル・最大・
-  10 秒を超えた件数
-- 最初の字幕を画面へ送るまでの時間（`first_subtitle_ms`）
-- 段ごとの所要時間（待ち・文字起こし・翻訳・保存と通知。中央値と最大）
-- 会議の終了・中断の時点の、プロセスごとのメモリの使用量（`process_memory`）。作成ジョブの終了の
-  時点の値も同じ表に並べる
-- 字幕の遅れの判定から除く区間（質問の作成・ほかの会議の要約・AI モデルの読み込み）の一覧
+報告書の中身（会議ごと）。結論（要対応か）を先に書き、根拠を後に置く。
+- 目標と、実際に使う状態で測った値の対応表と、判定（目標に届いた・届かない・測り直し・未測定）
+- 字幕の遅れ: 字幕の遅れの判定から除く区間（質問の作成・ほかの会議の要約・AI モデルの読み込み）の
+  規則で判定する。除く区間ごとに、最大の遅れと、10 秒以内へ戻るまでの時間を分けて示す
+- 質問・要約の作成時間（順番を待った時間を分けて）、会議開始時の待ち時間、メモリの使用量
+- 2 時間連続の動作の判定（3 条件）と、中断の原因（アプリ側か、利用者の操作か）
+- 付録: 区間を切らない集計（会議ごとの字幕の遅れの統計・段の所要時間・メモリ）
 
 数え方
 - 中央値: 小さい順に並べて、真ん中の値（件数が偶数のときは、真ん中の 2 つの平均）。
@@ -35,6 +35,7 @@ JSON でない行（起動の知らせ、部品の警告など）と、使わな
 
 import argparse
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TextIO
@@ -43,6 +44,8 @@ _TOOLS_DIR = str(Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.append(_TOOLS_DIR)
 
+from measure_report.continuity import DEFAULT_GAP_SECONDS  # noqa: E402
+from measure_report.delay_judgement import DEFAULT_CUTOFF_MINUTES  # noqa: E402
 from measure_report.log_reader import (  # noqa: E402
     PROCESS_ROLES,
     STAGES,
@@ -54,10 +57,7 @@ from measure_report.log_reader import (  # noqa: E402
     parse_line,
     read_logs,
 )
-from measure_report.sections import (  # noqa: E402
-    extract_sections,
-    sections_table,
-)
+from measure_report.report import render_report  # noqa: E402
 from measure_report.tables import (  # noqa: E402
     CAVEAT,
     DEFAULT_LIMIT_SECONDS,
@@ -114,7 +114,10 @@ def _lines(paths: list[str]) -> Iterator[str]:
 def build_parser() -> argparse.ArgumentParser:
     """コマンドの引数の定義。"""
     parser = argparse.ArgumentParser(
-        description="アプリの処理ログから、会議ごとの測定値を Markdown で集計します。",
+        description=(
+            "アプリの処理ログから、実際に使う状態の性能測定の報告書（Markdown）を作ります。"
+            "字幕の遅れは、除く区間の規則で判定します。"
+        ),
     )
     parser.add_argument(
         "files",
@@ -126,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="会議番号",
-        help="この会議だけ集計します。何回でも指定できます",
+        help="この会議だけ報告します。何回でも指定できます",
     )
     parser.add_argument(
         "--limit-seconds",
@@ -137,32 +140,46 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cutoff-minutes",
         type=float,
-        default=10.0,
-        help="打ち切りの基準時刻。会議の終了の何分前か（仮置き）。既定は 10",
+        default=DEFAULT_CUTOFF_MINUTES,
+        help=(
+            f"打ち切りの基準時刻。会議の終了の何分前か（仮置き）。既定は {DEFAULT_CUTOFF_MINUTES:g}"
+        ),
+    )
+    parser.add_argument(
+        "--gap-seconds",
+        type=float,
+        default=DEFAULT_GAP_SECONDS,
+        help=(
+            "字幕が途切れた疑いの基準（秒。仮置き）。"
+            "字幕が 1 件も出ない時間がこれを超えた箇所を数えます。"
+            f"既定は {DEFAULT_GAP_SECONDS:g}"
+        ),
+    )
+    parser.add_argument(
+        "--output",
+        "-o",
+        metavar="ファイル",
+        help="報告書を、このファイルへ書きます（UTF-8）。省略すると、標準出力へ出します",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """コマンドの入口。終了コードを返す（0: 表を出した。1: 会議の記録が無い）。"""
+    """コマンドの入口。終了コードを返す（0: 報告書を出した。1: 会議の記録が無い）。"""
     arguments = build_parser().parse_args(argv)
     wanted = frozenset(arguments.meeting) if arguments.meeting else None
     result = read_logs(_lines(arguments.files), wanted)
-    sys.stdout.write(render(result, arguments.limit_seconds))
-    lines: list[str] = []
-    for meeting in result.meetings.values():
-        cutoff = (
-            None if meeting.ended_s is None else meeting.ended_s - arguments.cutoff_minutes * 60
-        )
-        sections = extract_sections(
-            meeting,
-            result.jobs.values(),
-            limit_s=arguments.limit_seconds,
-            cutoff_s=cutoff,
-        )
-        lines.extend(sections_table(meeting, sections, level=2))
-    sys.stdout.write("\n".join(lines))
-    sys.stdout.write("\n")
+    report = render_report(
+        result,
+        limit_s=arguments.limit_seconds,
+        cutoff_minutes=arguments.cutoff_minutes,
+        gap_limit_s=arguments.gap_seconds,
+        generated_at=time.time(),
+    )
+    if arguments.output:
+        Path(arguments.output).write_text(report, encoding="utf-8")
+    else:
+        sys.stdout.write(report)
     if not result.meetings:
         sys.stderr.write(
             "会議の記録が見つかりませんでした。ログのファイルと会議番号を確かめてください。\n"

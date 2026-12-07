@@ -444,7 +444,8 @@ class TestMain:
 
         assert code == 0
         out = capsys.readouterr().out
-        assert "# 処理ログの集計" in out
+        assert "# 実際に使う状態での性能の測定結果" in out
+        assert "## 会議ごとの字幕の遅れ" in out
         assert MEETING_A in out and MEETING_B in out
 
     def test_should_read_standard_input_when_no_file_is_given(self, monkeypatch, capsys):
@@ -491,7 +492,7 @@ class TestMain:
         captured = capsys.readouterr()
         assert code == 1
         assert "会議の記録が見つかりませんでした" in captured.err
-        assert "区間の規則" in captured.out
+        assert "会議の記録が見つかりませんでした" in captured.out
 
     def test_should_read_a_file_with_invalid_utf8_bytes(self, tmp_path, capsys):
         """
