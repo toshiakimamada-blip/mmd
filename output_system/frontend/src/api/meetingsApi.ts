@@ -166,6 +166,20 @@ export async function requestSummary(meetingId: string): Promise<void> {
 }
 
 /**
+ * 質問を作る依頼を送る（POST /api/meetings/{会議番号}/question-sets）。
+ * アプリサーバーは、結果を待たずに受け付ける（202）。作成状況と完了は、通知で届く。質問のまとまりは、
+ * 完了の通知のあとで、会議の記録を読み直して受け取る。会議の状態は変わらない。
+ * 同じ会議の質問が待機中か作成中なら、新しく作らず、そのジョブが続く。
+ *
+ * @param meetingId 会議番号。URL の 1 つの区間として符号化する
+ * @throws ApiError 会議が無い（MEETING_NOT_FOUND）・字幕が 0 件（QUESTION_NO_CONTENT）・
+ *   アプリサーバーに届かなかったとき
+ */
+export async function requestQuestionSet(meetingId: string): Promise<void> {
+  await requestJson(`/api/meetings/${encodeURIComponent(meetingId)}/question-sets`, { method: 'POST' });
+}
+
+/**
  * 会議の一覧を取得する（GET /api/meetings）。すべての会議を、開始日時の新しい順に、1 回の応答で受け取る
  * （件数に上限は無い）。会議が 1 件も無ければ、空の配列。
  *

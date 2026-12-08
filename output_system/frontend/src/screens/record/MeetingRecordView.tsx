@@ -5,7 +5,10 @@ import { DeleteMeetingDialog } from '../../components/records/DeleteMeetingDialo
 import { type MeetingRecord } from '../../records/recordTypes';
 import { decideRecordView } from '../../records/recordView';
 import { useMeetingDelete } from '../../records/useMeetingDelete';
+import { type DisplayError } from '../../errors/errorMessages';
 import { useMeetingRecord } from '../../records/useMeetingRecord';
+import { useQuestionFailure } from '../../records/useQuestionFailure';
+import { useQuestionRequest } from '../../records/useQuestionRequest';
 import { useRecordExport } from '../../records/useRecordExport';
 import { useSummaryRequest } from '../../records/useSummaryRequest';
 import { SCREENS, screenPaths } from '../../routes';
@@ -22,6 +25,11 @@ import { QuestionRegion } from './QuestionRegion';
  * 質問の領域・字幕の領域を置く。要約の領域と、質問を作るボタンなどの出し分けは、状態別の表示と操作
  * （records/recordView.ts）が決める。
  *
+ * 「要約を作る」「質問を作る」は、依頼を送り、記録を読み直す（records/useJobRequest.ts）。断られたときは、
+ * お知らせ帯にエラーを出す。質問の作成そのものの失敗は、通知で届き、質問の領域の中に出す
+ * （records/useQuestionFailure.ts）。「質問を作る」を押すと、その表示を消す。
+ * 依頼が受け付けられた作成は、画面を離れても続く。開き直すと、作成状況か、できた質問が表示される。
+ *
  * 「記録を削除する」は、確認の表示を出し、「削除する」で記録を削除して、「会議の一覧」へ移る（F-11。
  * records/useMeetingDelete.ts）。断られたときは、お知らせ帯にエラーを出し、記録を読み直して、
  * 「記録を削除する」へフォーカスを戻す。
@@ -33,14 +41,15 @@ import { QuestionRegion } from './QuestionRegion';
  *
  * コピーのボタン（F-12）は、要約・質問のまとまりごと・字幕の各領域に置く（records/recordText.ts が文面を組み立て、
  * components/records/CopyButton.tsx が書き込みと結果の表示を受け持つ）。
- * 暫定版で置かない操作: 質問を作るボタン（質問の作成の作業で足す）。
  * 会議の内容（タイトル・要約・質問・字幕）は、常に文字として表示する（ADR-15）。
  *
  * @param meetingId 表示する会議の番号
  */
 export function MeetingRecordView({ meetingId }: { readonly meetingId: string }) {
   const { load, reload } = useMeetingRecord(meetingId);
-  const { requesting, request } = useSummaryRequest(meetingId, reload);
+  const summary = useSummaryRequest(meetingId, reload);
+  const questions = useQuestionRequest(meetingId, reload);
+  const questionFailure = useQuestionFailure(meetingId);
   const navigate = useNavigate();
   const remove = useMeetingDelete(async (outcome) => {
     if (outcome === 'deleted') {
@@ -71,8 +80,14 @@ export function MeetingRecordView({ meetingId }: { readonly meetingId: string })
       {load.phase === 'ready' ? (
         <RecordBody
           record={load.record}
-          requesting={requesting}
-          onRequestSummary={() => void request()}
+          summaryRequesting={summary.requesting}
+          onRequestSummary={() => void summary.request()}
+          questionRequesting={questions.requesting}
+          questionFailure={questionFailure.failure}
+          onRequestQuestions={() => {
+            questionFailure.dismiss();
+            void questions.request();
+          }}
           deleting={remove.deleting}
           onDelete={() =>
             remove.ask({ meetingId: load.record.meeting.meetingId, title: load.record.meeting.title })
@@ -91,14 +106,20 @@ export function MeetingRecordView({ meetingId }: { readonly meetingId: string })
 /** 読み込めた会議の記録を、領域ごとに並べる。 */
 function RecordBody({
   record,
-  requesting,
+  summaryRequesting,
   onRequestSummary,
+  questionRequesting,
+  questionFailure,
+  onRequestQuestions,
   deleting,
   onDelete,
 }: {
   readonly record: MeetingRecord;
-  readonly requesting: boolean;
+  readonly summaryRequesting: boolean;
   readonly onRequestSummary: () => void;
+  readonly questionRequesting: boolean;
+  readonly questionFailure: DisplayError | null;
+  readonly onRequestQuestions: () => void;
   readonly deleting: boolean;
   readonly onDelete: () => void;
 }) {
@@ -118,8 +139,14 @@ function RecordBody({
         onExport={() => exportRecord(record)}
         onDelete={onDelete}
       />
-      <SummaryRegion record={record} view={view} requesting={requesting} onRequest={onRequestSummary} />
-      <QuestionRegion record={record} />
+      <SummaryRegion record={record} view={view} requesting={summaryRequesting} onRequest={onRequestSummary} />
+      <QuestionRegion
+        record={record}
+        view={view}
+        requesting={questionRequesting}
+        failure={questionFailure}
+        onRequest={onRequestQuestions}
+      />
       <SubtitleRegion subtitles={record.subtitles} />
       <ExportGuide />
     </>
