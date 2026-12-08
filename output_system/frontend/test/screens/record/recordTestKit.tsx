@@ -3,7 +3,7 @@
  *
  * - wireRecord: アプリサーバーが返す会議の記録（GET /api/meetings/{会議番号}）を作る
  * - openRecord: 通知の WebSocket と fetch を偽物にして、「会議の記録」を開く
- *   （記録の削除 DELETE と、削除のあとに移る「会議の一覧」の読み込みにも答える）
+ *   （要約と質問の作成の依頼 POST、記録の削除 DELETE と、削除のあとに移る「会議の一覧」の読み込みにも答える）
  */
 
 import { render } from '@testing-library/react';
@@ -43,6 +43,24 @@ export function wireJob(overrides: Record<string, unknown> = {}) {
     wait_reason: null,
     ...overrides,
   };
+}
+
+/** アプリサーバーが返す、質問の作成ジョブ 1 件。質問には、ブロックの数が無い。 */
+export function wireQuestionJob(overrides: Record<string, unknown> = {}) {
+  return wireJob({
+    job_id: 'job-questions',
+    job_type: 'questions',
+    status: 'queued',
+    done_blocks: null,
+    total_blocks: null,
+    wait_reason: null,
+    ...overrides,
+  });
+}
+
+/** 質問を作る依頼を受け付けたときの応答（202。受け付けた質問の作成ジョブ）。 */
+export function questionAccepted(): Response {
+  return jsonResponse({ job: wireQuestionJob() }, 202);
 }
 
 /** アプリサーバーが返す要約。 */
@@ -88,10 +106,14 @@ export function wireRecord(
 export const answers: {
   record: () => Promise<Response>;
   summaryRequest: () => Promise<Response>;
+  /** 質問を作る依頼（POST /api/meetings/abc123/question-sets）に答える関数。既定は、受け付けた（202）。 */
+  questionRequest: () => Promise<Response>;
   /** 記録の削除（DELETE /api/meetings/abc123）に答える関数。既定は、削除できた（204）。 */
   deleteMeeting: () => Promise<Response>;
   recordRequests: number;
   summaryRequests: number;
+  /** 質問を作る依頼を受けた回数。 */
+  questionRequests: number;
   /** 記録の削除を求められた回数。 */
   deleteRequests: number;
   /** 削除のあとに移る「会議の一覧」が、一覧を読み込んだ回数。 */
@@ -99,9 +121,11 @@ export const answers: {
 } = {
   record: () => Promise.resolve(jsonResponse(wireRecord())),
   summaryRequest: () => Promise.resolve(jsonResponse({ meeting: {}, job: {} }, 202)),
+  questionRequest: () => Promise.resolve(questionAccepted()),
   deleteMeeting: () => Promise.resolve(new Response(null, { status: 204 })),
   recordRequests: 0,
   summaryRequests: 0,
+  questionRequests: 0,
   deleteRequests: 0,
   listRequests: 0,
 };
@@ -112,9 +136,11 @@ export function setUpRecordTest(): void {
   vi.stubGlobal('WebSocket', FakeEventSocket);
   answers.record = () => Promise.resolve(jsonResponse(wireRecord()));
   answers.summaryRequest = () => Promise.resolve(jsonResponse({ meeting: {}, job: {} }, 202));
+  answers.questionRequest = () => Promise.resolve(questionAccepted());
   answers.deleteMeeting = () => Promise.resolve(new Response(null, { status: 204 }));
   answers.recordRequests = 0;
   answers.summaryRequests = 0;
+  answers.questionRequests = 0;
   answers.deleteRequests = 0;
   answers.listRequests = 0;
   vi.stubGlobal(
@@ -127,6 +153,10 @@ export function setUpRecordTest(): void {
       if (path === '/api/meetings/abc123/summary' && init?.method === 'POST') {
         answers.summaryRequests += 1;
         return answers.summaryRequest();
+      }
+      if (path === '/api/meetings/abc123/question-sets' && init?.method === 'POST') {
+        answers.questionRequests += 1;
+        return answers.questionRequest();
       }
       if (path === '/api/meetings/abc123' && init?.method === 'DELETE') {
         answers.deleteRequests += 1;
