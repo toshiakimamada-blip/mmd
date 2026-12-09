@@ -200,6 +200,35 @@ describe('QuestionRegion: asking for questions', () => {
   });
 
   /**
+   * 【テスト対象】依頼のあとの読み直しが、通知による読み直しに追い越されたとき
+   * 【テスト内容】押したあとの読み直し（1 回目）の応答を待つ間に、質問の作成ジョブが待機中になった通知が届き、
+   *            2 回目の読み直しが始まる。1 回目の応答（ジョブの無い古い記録）が先に返り、捨てられる
+   * 【期待結果】2 回目の応答が画面に入るまで、「質問を作る」は押せないまま（押せる状態が一瞬も見えない）
+   */
+  it('should keep the button disabled until the newest reload reaches the screen', async () => {
+    const user = userEvent.setup();
+    const region = await openAndConnect(wireRecord());
+    const pending: ((record: Record<string, unknown>) => void)[] = [];
+    answers.record = () =>
+      new Promise<Response>((resolve) => {
+        pending.push((record) => resolve(jsonResponse(record)));
+      });
+    const button = within(region).getByRole('button', { name: '質問を作る' });
+
+    await user.click(button);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    receive(questionJobNotice('queued'));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    await act(async () => pending[0](wireRecord()));
+    expect(button).toBeDisabled();
+
+    await act(async () => pending[1](wireRecord({ jobs: [wireQuestionJob()] })));
+    await waitFor(() => expect(within(region).getByText('待機中')).toBeInTheDocument());
+    expect(button).toBeDisabled();
+  });
+
+  /**
    * 【テスト対象】キーボードだけでの依頼
    * 【テスト内容】Tab だけで「質問を作る」へ移り、Enter で押す。別の記録で、Space でも押す
    * 【期待結果】Tab でたどり着ける。Enter でも Space でも依頼が送られる
