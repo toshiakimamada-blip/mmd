@@ -212,6 +212,9 @@ class MeetingStats:
     capture_events: list[tuple[float, str]] = field(default_factory=list)
     errors: list[ErrorRecord] = field(default_factory=list)
     audio_connect_timeout: bool = False
+    # 画面へ送った日時か、遅れの値が読めず、判定に使えなかった字幕の行の数。黙って外すと、遅れが
+    # 大きい字幕を見落とすため、数えて、判定を測り直しにする。
+    unusable_subtitle_count: int = 0
 
 
 @dataclass
@@ -416,6 +419,7 @@ def _add_subtitle(result: ReadResult, meeting: MeetingStats, entry: dict[str, ob
     received = moment(entry.get("received_at"))
     if sent is None or delay is None:
         result.unusable_subtitles += 1
+        meeting.unusable_subtitle_count += 1
         return
     meeting.subtitles.append(
         SubtitleRecord(

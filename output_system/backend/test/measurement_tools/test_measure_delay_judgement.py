@@ -473,28 +473,143 @@ class TestRedo:
         assert judge(builder).result == RESULT_OK
 
 
-class TestSubtitleGaps:
-    """区間の中でも、字幕が途切れていないことの確認。"""
+class TestUnreadableSubtitleLines:
+    """日時や遅れが読めない字幕の行を、黙って外さないこと。"""
 
-    def test_should_report_the_longest_gap_inside_each_section(self):
+    def test_should_ask_for_a_redo_when_a_late_subtitle_has_a_broken_moment(self):
         """
-        【テスト対象】judge_delay（区間の中の字幕の間隔）
-        【テスト内容】質問の区間（1,000〜1,340 秒）の中に、1,000 秒・1,100 秒・1,340 秒の字幕が
-                    あり、区間の前の字幕は 995 秒
-        【期待結果】区間の中の字幕の間隔の最大は、1,100 秒と 1,340 秒の間の 240 秒であること
+        【テスト対象】judge_delay（遅れが大きいのに、画面へ送った日時が壊れた字幕の行）
+        【テスト内容】ほかの字幕は目標以内。遅れ 30 秒の字幕の行が 1 件あり、
+                    その sent_at が壊れている
+        【期待結果】その行は、区間の内外が決まらず、判定に使えない。黙って外すと「目標に届いた」に
+                    なるため、「測り直し」。理由に、読めない行が 1 件あると書かれること
         """
-        builder = LogBuilder()
-        builder.meeting_started(MEETING, 0)
-        builder.steady_subtitles(MEETING, start=20, stop=995, every=5, delay=4.0)
-        builder.job("questions", MEETING, "q1", accepted=1000, started=1010, finished=1300)
-        for sent, delay in ((1000, 4), (1100, 50), (1340, 4)):
-            builder.subtitle(MEETING, sent=sent, delay=delay)
-        builder.steady_subtitles(MEETING, start=1345, stop=7190, every=5, delay=4.0)
-        builder.meeting_ended(MEETING, END)
+        builder = steady_meeting()
+        builder.processing(
+            "subtitle_sent",
+            3000,
+            MEETING,
+            duration_ms=30000,
+            received_at="2026-12-01T01:49:30.000Z",
+            sent_at="壊れた日時",
+        )
 
         judgement = judge(builder)
 
-        assert outcome_of(judgement, sections.KIND_QUESTION).longest_gap_s == 240.0
+        assert judgement.result == RESULT_REDO
+        assert any("日時が読めない字幕の行が 1 件" in reason for reason in judgement.reasons)
+
+    def test_should_ask_for_a_redo_when_the_delay_value_is_broken(self):
+        """
+        【テスト対象】judge_delay（遅れの値が壊れた字幕の行）
+        【テスト内容】遅れ（duration_ms）が数ではなく、日時は読める字幕の行が 2 件ある
+        【期待結果】遅れが分からないため、判定に使えず、「測り直し」。理由に 2 件と書かれること
+        """
+        builder = steady_meeting()
+        for sent in (3000, 3010):
+            builder.processing(
+                "subtitle_sent", sent, MEETING, duration_ms="遅い", sent_at=_moment(sent)
+            )
+
+        judgement = judge(builder)
+
+        assert judgement.result == RESULT_REDO
+        assert any("日時が読めない字幕の行が 2 件" in reason for reason in judgement.reasons)
+
+    def test_should_count_the_unreadable_lines_per_meeting(self):
+        """
+        【テスト対象】judge_delay（読めない行の数を、会議ごとに持つこと）
+        【テスト内容】会議 A は読めない行が 1 件、会議 B（別の会議）は読めない行が無い。
+                    ログ全体では、読めない行は 1 件
+        【期待結果】会議 A だけが「測り直し」。会議 B は影響を受けず、「目標に届いた」
+        """
+        builder = steady_meeting()
+        builder.processing("subtitle_sent", 3000, MEETING, duration_ms=30000, sent_at="壊れた日時")
+        builder.meeting_started(OTHER_MEETING, 20000)
+        builder.steady_subtitles(OTHER_MEETING, start=20020, stop=27190, every=5, delay=4.0)
+        builder.meeting_ended(OTHER_MEETING, 27200)
+        result = log_reader.read_logs(builder.lines())
+
+        first = delay_judgement.judge_delay(result.meetings[MEETING], result.jobs.values())
+        second = delay_judgement.judge_delay(result.meetings[OTHER_MEETING], result.jobs.values())
+
+        assert first.result == RESULT_REDO
+        assert second.result == RESULT_OK
+
+    def test_should_not_ask_for_a_redo_when_every_line_is_readable(self):
+        """
+        【テスト対象】judge_delay（読めない行が無い会議）
+        【テスト内容】すべての字幕の行が読める、問題の無い会議
+        【期待結果】読めない行を理由にした「測り直し」にならない
+        """
+        assert judge(steady_meeting()).result == RESULT_OK
+
+
+class TestProcedureNotes:
+    """手順の抜けの注記。判定は変えない。"""
+
+    def test_should_note_when_there_is_no_question_during_the_meeting(self):
+        """
+        【テスト対象】judge_delay（会議中の質問が無い会議）
+        【テスト内容】遅れが目標以内で、会議中に質問を 1 件も作らない 2 時間の会議
+        【期待結果】判定は「目標に届いた」のまま。「手順の抜け（会議中の質問が無い）」の注記が付く
+                    （会議中に質問を作るかは、利用者の判断待ちのため、判定は変えない）
+        """
+        judgement = judge(steady_meeting())
+
+        assert judgement.result == RESULT_OK
+        assert any("手順の抜け（会議中の質問が無い）" in note for note in judgement.notes)
+
+    def test_should_note_when_the_only_question_was_after_the_cutoff(self):
+        """
+        【テスト対象】judge_delay（打ち切りの基準時刻より後の質問だけ）
+        【テスト内容】質問が、基準時刻（6,600 秒）より後の 6,700 秒に受け付けた 1 件だけ
+        【期待結果】基準時刻以前の質問が無いので、注記が付き、判定は変わらない
+        """
+        builder = steady_meeting()
+        builder.job("questions", MEETING, "q1", accepted=6700, started=6710, finished=6800)
+
+        judgement = judge(builder)
+
+        assert judgement.result == RESULT_OK
+        assert judgement.notes != ()
+
+    def test_should_not_note_when_a_question_was_made_before_the_cutoff(self):
+        """
+        【テスト対象】judge_delay（基準時刻以前に質問がある会議）
+        【テスト内容】1,000 秒に質問を受け付け、1,300 秒に終わる。遅れは、そのあと戻る
+        【期待結果】注記が付かない
+        """
+        builder = steady_meeting()
+        builder.job("questions", MEETING, "q1", accepted=1000, started=1010, finished=1300)
+
+        assert judge(builder).notes == ()
+
+    def test_should_not_add_a_note_to_a_meeting_whose_sections_cannot_be_cut(self):
+        """
+        【テスト対象】judge_delay（開始の記録が無い会議）
+        【テスト内容】開始の記録が無く、区間を切り出せない会議
+        【期待結果】質問の有無を言えないため、注記は付かない（測り直しの理由が出る）
+        """
+        builder = LogBuilder()
+        builder.steady_subtitles(MEETING, start=20, stop=500, every=5, delay=4.0)
+        builder.meeting_ended(MEETING, 510)
+
+        judgement = judge(builder)
+
+        assert judgement.result == RESULT_REDO
+        assert judgement.notes == ()
+
+
+def _moment(seconds: float) -> str:
+    """基準の日時から seconds 秒後の日時（ログと同じ形）。"""
+    from measure_log_fakes import moment
+
+    return moment(seconds)
+
+
+class TestSubtitleGaps:
+    """取り込みを止めていた間の数え方（区間の中の間隔の確認は、2 時間連続の判定が行う）。"""
 
     def test_should_not_count_the_time_while_the_capture_was_stopped(self):
         """

@@ -21,13 +21,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from .constants import RESULT_NG, RESULT_OK, RESULT_PARTIAL, RESULT_UNMEASURED
 from .log_reader import MeetingStats, MemorySnapshot
 
 MEGABYTES_PER_GIGABYTE: Final = 1024.0
-
-RESULT_OK: Final = "目標に届いた"
-RESULT_NG: Final = "目標に届かない"
-RESULT_UNMEASURED: Final = "未測定"
 
 # アプリサーバーを除く、動いていたプロセスの組 → (場面, 配分 GB)。
 SCENES: Final = {
@@ -96,11 +93,77 @@ def evaluate_memory(meeting: MeetingStats) -> list[MemoryEvaluation]:
     return [evaluate_snapshot(snapshot) for snapshot in meeting.snapshots]
 
 
+# 実際に使う状態の測定で、起きる順（手順の順）に並べた、観測するはずの 3 つの場面。
+EXPECTED_SCENES: Final = (
+    "会議中",
+    "会議中に質問を作っている",
+    "会議後に要約または質問を作っている",
+)
+# 配分に最も余裕が無い場面（利用時の配分 7.0GB。アプリが使えるメモリは約 8GB で、余裕は 1.0GB）。
+# この場面を観測できていないと、メモリの配分に収まったとは言えない。
+STRICTEST_SCENE: Final = "会議中に質問を作っている"
+
+
+@dataclass(frozen=True)
+class SceneCoverage:
+    """観測するはずの場面 1 つについて、観測できたかと、最も高かった使用率。"""
+
+    scene: str
+    # 配分（MB）。
+    budget_mb: float
+    # 配分と比べられた記録の数。0 なら、観測できなかった。
+    observed_count: int
+    # 配分に対する使用量の割合の最大。観測できなかったときは None。
+    worst_ratio: float | None
+    # 配分に最も余裕が無い場面か。
+    strictest: bool
+
+
+def scene_coverage(evaluations: Iterable[MemoryEvaluation]) -> list[SceneCoverage]:
+    """観測するはずの 3 つの場面を、手順の順に並べ、観測できたかと、最も高かった使用率を返す。
+
+    配分と比べられなかった記録（合計が無い・場面が決まらない）は、観測に数えない。
+    """
+    items = list(evaluations)
+    coverage = []
+    for scene in EXPECTED_SCENES:
+        ratios = [
+            item.ratio
+            for item in items
+            if item.scene == scene and item.ratio is not None and item.total_mb is not None
+        ]
+        coverage.append(
+            SceneCoverage(
+                scene=scene,
+                budget_mb=_budget_mb(scene),
+                observed_count=len(ratios),
+                worst_ratio=max(ratios) if ratios else None,
+                strictest=scene == STRICTEST_SCENE,
+            )
+        )
+    return coverage
+
+
+def _budget_mb(scene: str) -> float:
+    """場面の配分（MB）。"""
+    return next(gb for name, gb in SCENES.values() if name == scene) * MEGABYTES_PER_GIGABYTE
+
+
 def overall_result(evaluations: Iterable[MemoryEvaluation]) -> str:
-    """全体の判定。1 つでも配分を超えれば届かない。配分と比べられたものが 1 つも無ければ未測定。"""
-    results = [item.result for item in evaluations]
+    """全体の判定。
+
+    - 1 つでも配分を超えれば、届かない（観測できなかった場面があっても）
+    - 配分と比べられた記録が 1 つも無ければ、未測定
+    - 観測するはずの 3 つの場面のうち、観測できなかった場面があれば、一部だけ測定（最も厳しい場面を
+      観測できていないときも含む）
+    - 3 つの場面がそろって収まれば、届いた
+    """
+    items = list(evaluations)
+    results = [item.result for item in items]
     if RESULT_NG in results:
         return RESULT_NG
-    if RESULT_OK in results:
-        return RESULT_OK
-    return RESULT_UNMEASURED
+    if RESULT_OK not in results:
+        return RESULT_UNMEASURED
+    if any(entry.observed_count == 0 for entry in scene_coverage(items)):
+        return RESULT_PARTIAL
+    return RESULT_OK

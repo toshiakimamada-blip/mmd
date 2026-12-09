@@ -7,11 +7,9 @@
 from statistics import median
 from typing import Final
 
+from .constants import DEFAULT_LIMIT_SECONDS
 from .log_reader import STAGES, MeetingStats, ReadResult
 from .values import NO_VALUE, megabytes_text, percentile, seconds_text, table
-
-# 目標の字幕の遅れ（秒）。要件の性能の目標。--limit-seconds で変えられる。
-DEFAULT_LIMIT_SECONDS: Final = 10.0
 
 # 表に出すパーセンタイル。
 PERCENTILE: Final = 95

@@ -34,6 +34,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from .constants import QUESTION_JOB, SUMMARY_JOB
 from .log_reader import JobRecord, MeetingStats
 from .values import NO_VALUE, duration_text, elapsed_text, table
 
@@ -47,8 +48,6 @@ KIND_LABELS: Final = {
     KIND_MODEL_LOAD: "AI モデルの読み込み",
 }
 
-QUESTION_JOB: Final = "questions"
-SUMMARY_JOB: Final = "summary"
 
 # 区間の結末。報告では、戻るまでの時間の代わりに、「戻らなかった」か「会議の終了で打ち切り」と示す。
 STATUS_RETURNED: Final = "戻った"

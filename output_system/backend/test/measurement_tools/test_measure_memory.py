@@ -137,6 +137,22 @@ class TestComparison:
         assert item.ratio is None
 
 
+SCENE_ROWS = {
+    "meeting": {"app_server": 30, "interpreter_worker": 900},
+    "question": {"app_server": 30, "interpreter_worker": 900, "generation_worker": 3500},
+    "after": {"app_server": 30, "generation_worker": 3500},
+}
+
+
+def three_scenes() -> list[memory.MemoryEvaluation]:
+    """会議中・会議中に質問を作っている・会議後に作っている、3 つの場面の記録（どれも収まる）。"""
+    return [
+        evaluate(SCENE_ROWS["meeting"]),
+        evaluate(SCENE_ROWS["question"], "job_finished"),
+        evaluate(SCENE_ROWS["after"], "job_finished"),
+    ]
+
+
 class TestOverall:
     """全体の判定。"""
 
@@ -144,7 +160,7 @@ class TestOverall:
         """
         【テスト対象】overall_result
         【テスト内容】配分に収まる記録と、超える記録、未測定の記録を渡す
-        【期待結果】超える記録があれば「目標に届かない」。収まる記録だけなら「目標に届いた」。
+        【期待結果】超える記録があれば、ほかの場面が観測できていなくても「目標に届かない」。
                     比べられた記録が無ければ「未測定」
         """
         ok = evaluate({"app_server": 30, "interpreter_worker": 900})
@@ -152,6 +168,82 @@ class TestOverall:
         unknown = evaluate({"container": 100})
 
         assert memory.overall_result([ok, ng, unknown]) == RESULT_NG
-        assert memory.overall_result([ok, unknown]) == RESULT_OK
         assert memory.overall_result([unknown]) == RESULT_UNMEASURED
         assert memory.overall_result([]) == RESULT_UNMEASURED
+
+    def test_should_say_only_partly_measured_when_the_strictest_scene_was_not_seen(self):
+        """
+        【テスト対象】overall_result（配分が最も厳しい場面を観測できていない）
+        【テスト内容】会議中と、会議後に作っている場面だけが、配分に収まった。会議中に質問を作っている
+                    場面（配分 7.0GB。最も厳しい）の記録が無い
+        【期待結果】「目標に届いた」とは言わず、「一部だけ測定」になること
+        """
+        evaluations = [
+            evaluate(SCENE_ROWS["meeting"]),
+            evaluate(SCENE_ROWS["after"], "job_finished"),
+        ]
+
+        assert memory.overall_result(evaluations) == "一部だけ測定"
+
+    def test_should_say_reached_when_all_three_scenes_were_seen_and_fit(self):
+        """
+        【テスト対象】overall_result（3 つの場面がそろって収まった）
+        【テスト内容】会議中・会議中に質問を作っている・会議後に作っている、の 3 つの場面が収まった
+        【期待結果】「目標に届いた」
+        """
+        assert memory.overall_result(three_scenes()) == RESULT_OK
+
+    def test_should_say_partly_measured_when_a_scene_other_than_the_strictest_is_missing(self):
+        """
+        【テスト対象】overall_result（会議中の場面を観測できていない）
+        【テスト内容】会議中に質問を作っている場面と、会議後の場面だけが収まった
+        【期待結果】観測していない場面があるため、「一部だけ測定」
+        """
+        evaluations = [
+            evaluate(SCENE_ROWS["question"], "job_finished"),
+            evaluate(SCENE_ROWS["after"]),
+        ]
+
+        assert memory.overall_result(evaluations) == "一部だけ測定"
+
+
+class TestSceneCoverage:
+    """観測できた場面と、観測できなかった場面。"""
+
+    def test_should_list_each_expected_scene_with_the_worst_ratio(self):
+        """
+        【テスト対象】scene_coverage
+        【テスト内容】会議中が 2 回（合計 930MB と 1,430MB）と、会議後の場面が観測できた。
+                    会議中に質問を作っている場面は、観測できなかった
+        【期待結果】場面は、配分の大きい順ではなく、手順で起きる順（会議中・会議中に質問を作っている・
+                    会議後）で 3 つ並び、観測できた場面は最も高い使用率、観測できなかった場面は
+                    観測なしになること。最も厳しい場面が観測できていないことが分かる
+        """
+        evaluations = [
+            evaluate({"app_server": 30, "interpreter_worker": 900}),
+            evaluate({"app_server": 30, "interpreter_worker": 1400}),
+            evaluate(SCENE_ROWS["after"], "job_finished"),
+        ]
+
+        coverage = memory.scene_coverage(evaluations)
+
+        assert [(c.scene, c.observed_count) for c in coverage] == [
+            ("会議中", 2),
+            ("会議中に質問を作っている", 0),
+            ("会議後に要約または質問を作っている", 1),
+        ]
+        assert coverage[0].worst_ratio == pytest.approx(1430 / 2560)
+        assert coverage[1].worst_ratio is None
+        assert [c.strictest for c in coverage] == [False, True, False]
+
+    def test_should_ignore_snapshots_that_do_not_belong_to_a_scene(self):
+        """
+        【テスト対象】scene_coverage（配分の表に無い組み合わせ）
+        【テスト内容】通訳ワーカーと変換プロセスが同時に動く記録だけがある
+        【期待結果】3 つの場面は、どれも観測なし
+        """
+        coverage = memory.scene_coverage(
+            [evaluate({"app_server": 30, "interpreter_worker": 100, "conversion_process": 100})]
+        )
+
+        assert [c.observed_count for c in coverage] == [0, 0, 0]

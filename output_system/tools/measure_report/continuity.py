@@ -24,42 +24,63 @@
 5. 終了も中断の記録も無く、復旧の記録も無い → 判定できない（測定が続いている、またはログが
    途中で終わっている）
 
-字幕が途切れないこと（条件 1）は、次の 3 つがどれも無いことで判定する。
+字幕が途切れないこと（条件 1）は、次のどれも無いことで判定する。
 - 通訳ワーカーの起動し直し（interpreter_restarting）
-- 字幕の保存の失敗（SUBTITLE_SAVE_FAILED）
-- 字幕の間隔が、基準（仮置き。既定 3 分）を超えた箇所。音声の取り込みを止めていた間は数えない。
-  音声が流れていたのに字幕が出なかったかは、利用者に確かめる。音声が無かったと分かったときは、
-  基準を変えて集計し直す。
+- 会議番号つきのエラーログのうち、音声が字幕にならないもの（BREAKING_ERRORS）: 字幕の保存の失敗・
+  文字起こしの失敗（区切りを飛ばす）・通訳ワーカーが応答しない（残りの音声が字幕にならない）・
+  通訳ワーカーのエラー・通訳ワーカーが止まった
+- 字幕の間隔が基準（仮置き。既定 3 分）を超えた箇所のうち、**音声がたまっていた**もの。間隔のあとの
+  字幕の先頭の音声が、間隔の始まり（前の字幕を送った日時）より前に届いていたら、音声がたまって
+  いた停滞とみなして、目標に届かないにする。間隔の始まりより後に届いたなら、その間は音声が
+  届いていない（無音だった）可能性が高い。この場合は、不合格にせず、「要確認（無音の疑い）」として
+  別に出す。最後の字幕から会議の終了までの間も、同じように見る（あとの字幕が無いため、すべて
+  「要確認（無音の疑い）」にする）。音声の取り込みを止めていた間は数えない。
 """
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
-from .delay_judgement import (
-    ENDED,
-    INTERRUPTED,
+from .constants import (
+    DEFAULT_GAP_SECONDS,
     RESULT_NG,
     RESULT_OK,
     RESULT_REDO,
+    SUMMARY_JOB,
+)
+from .delay_judgement import (
+    ENDED,
+    INTERRUPTED,
     DelayJudgement,
     gap_seconds,
+    received_at,
     stopped_spans,
 )
-from .log_reader import JobRecord, MeetingStats, ReadResult
+from .log_reader import JobRecord, MeetingStats, ReadResult, SubtitleRecord
 
 # 2 時間連続の動作を測る、会議の長さ（秒）。
 REQUIRED_SECONDS: Final = 2 * 3600.0
-# 字幕の間隔の基準（秒）。仮置き。これを超えて字幕が 1 件も出ない箇所を、途切れた疑いとして数える。
-DEFAULT_GAP_SECONDS: Final = 180.0
-
 CAUSE_APP: Final = "app"
 CAUSE_USER: Final = "user"
 CAUSE_UNKNOWN: Final = "unknown"
 
 WORKER_UNAVAILABLE_ERROR: Final = "SYSTEM_INTERPRETER_UNAVAILABLE"
-SUBTITLE_SAVE_FAILED_ERROR: Final = "SUBTITLE_SAVE_FAILED"
-SUMMARY_JOB: Final = "summary"
+
+# 会議番号つきで出ていたら、「字幕が途切れない」を目標に届かないにする、エラーコード。
+# どれも、届いた音声が、字幕にならない（落ちる）ことを表す。字幕を落とさないエラー
+# （SUBTITLE_TRANSLATION_FAILED は、日本語訳が空の字幕を保存して続ける）は、入れない。
+BREAKING_ERRORS: Final = {
+    "SUBTITLE_SAVE_FAILED": "字幕の保存に失敗し、その字幕を画面へ送らなかった",
+    "SUBTITLE_TRANSCRIPTION_FAILED": "文字起こしに失敗し、発話の区切りを飛ばした",
+    "SYSTEM_INTERPRETER_NOT_RESPONDING": "通訳ワーカーが応答せず、残りの音声が字幕にならなかった",
+    "SYSTEM_INTERPRETER_FAILED": "通訳ワーカーがエラーを返した",
+    "SYSTEM_INTERPRETER_EXITED": "通訳ワーカーが、頼んでいないのに止まった",
+}
+
+# 間隔の種類。
+GAP_STALL: Final = "stall"
+GAP_QUIET: Final = "quiet"
 
 
 @dataclass(frozen=True)
@@ -88,6 +109,8 @@ class SubtitleGap:
     start_s: float
     end_s: float
     seconds: float
+    # stall: 音声がたまっていた（目標に届かない）。quiet: 無音の疑い（要確認。判定は変えない）。
+    kind: str = GAP_STALL
 
 
 @dataclass(frozen=True)
@@ -101,10 +124,15 @@ class ContinuityJudgement:
     # 会議の長さ（秒）。終了の記録が無ければ None。
     duration_s: float | None
     gap_limit_s: float
+    # 音声がたまっていた箇所（目標に届かない）と、無音の疑いの箇所（要確認）。
     gaps: tuple[SubtitleGap, ...]
+    quiet_gaps: tuple[SubtitleGap, ...]
     restart_count: int
-    save_failure_count: int
+    # この会議のエラーログの、コードごとの件数（コードの昇順）。
+    error_counts: tuple[tuple[str, int], ...]
     longest_gap_s: float | None
+    # 手順の抜けの注記（字幕の遅れの判定と同じ。判定は変えない）。
+    notes: tuple[str, ...] = ()
 
 
 def classify_interruption(meeting: MeetingStats, result: ReadResult) -> Interruption | None:
@@ -151,7 +179,7 @@ def _classify_recorded_interruption(
 
 
 def _classify_missing_end(meeting: MeetingStats, result: ReadResult) -> Interruption:
-    """終了も中断の記録も無い会議の原因。次の起動時の復旧の記録で見分ける。"""
+    """終了も中断の記録も無い会議の原因。次の起動時の復旧の記録と、アプリの停止の知らせで見分ける。"""
     started = meeting.started_s
     if started is not None and any(
         recovery.at_s is not None and recovery.at_s >= started and recovery.interrupted_count >= 1
@@ -161,6 +189,12 @@ def _classify_missing_end(meeting: MeetingStats, result: ReadResult) -> Interrup
             CAUSE_APP,
             "アプリが突然止まりました（次の起動の復旧が、途中だった会議を中断にしました）",
         )
+    if started is not None and any(at >= started for at in result.shutdown_times):
+        return Interruption(
+            CAUSE_APP,
+            "アプリが止まったとみなします（会議の開始のあとに、アプリの停止の知らせがあります。"
+            "起動時の復旧の記録は、まだありません）",
+        )
     return Interruption(
         CAUSE_UNKNOWN,
         "会議の終了も中断の記録もなく、起動時の復旧の記録もありません"
@@ -168,26 +202,52 @@ def _classify_missing_end(meeting: MeetingStats, result: ReadResult) -> Interrup
     )
 
 
-def find_gaps(meeting: MeetingStats, gap_limit_s: float) -> tuple[list[SubtitleGap], float | None]:
-    """字幕の間隔が基準を超えた箇所と、字幕の間隔の最大（秒）。
+def find_gaps(
+    meeting: MeetingStats, gap_limit_s: float
+) -> tuple[list[SubtitleGap], list[SubtitleGap], float | None]:
+    """字幕の間隔が基準を超えた箇所を、音声がたまっていたものと、無音の疑いのものに分ける。
 
-    隣り合う字幕の間隔を見る（最初の字幕までと、最後の字幕から会議の終了までは見ない。
-    最初の字幕までは、会議開始時の待ち時間で判定する）。取り込みを止めていた間は数えない。
+    隣り合う字幕の間隔を見る。除く区間の中も、見る（除く区間でも、字幕が途切れないことは確かめる）。
+    最後の字幕から会議の終了までの間も、見る。最初の字幕までは、会議開始時の待ち時間で判定する。
+    取り込みを止めていた間は数えない。
+
+    - 間隔のあとの字幕の、先頭の音声が届いた日時が、間隔の始まり（前の字幕を送った日時）より前:
+      音声がたまっていた（stall）
+    - 届いた日時が、間隔の始まり以後: 間隔の間は、音声が届いていない。無音の疑い（quiet）
+    - 最後の字幕から会議の終了まで: あとの字幕が無いため、無音の疑い（quiet）
+
+    Returns:
+        音声がたまっていた箇所、無音の疑いの箇所、隣り合う字幕の間隔の最大（秒。最後の字幕から
+        会議の終了までは含めない。間隔が無ければ None）。
     """
-    sent = sorted(
-        subtitle.sent_s
-        for subtitle in meeting.subtitles
-        if subtitle.sent_s is not None and subtitle.delay_ms is not None
+    records: list[SubtitleRecord] = sorted(
+        (
+            subtitle
+            for subtitle in meeting.subtitles
+            if subtitle.sent_s is not None and subtitle.delay_ms is not None
+        ),
+        key=lambda subtitle: subtitle.sent_s or 0.0,
     )
     stopped = stopped_spans(meeting)
-    gaps: list[SubtitleGap] = []
+    stalls: list[SubtitleGap] = []
+    quiet: list[SubtitleGap] = []
     longest: float | None = None
-    for previous, current in zip(sent, sent[1:], strict=False):
-        seconds = gap_seconds(previous, current, stopped)
+    for previous, current in zip(records, records[1:], strict=False):
+        assert previous.sent_s is not None and current.sent_s is not None
+        seconds = gap_seconds(previous.sent_s, current.sent_s, stopped)
         longest = seconds if longest is None else max(longest, seconds)
-        if seconds > gap_limit_s:
-            gaps.append(SubtitleGap(previous, current, seconds))
-    return gaps, longest
+        if seconds <= gap_limit_s:
+            continue
+        arrival = received_at(current)
+        kind = GAP_STALL if arrival is not None and arrival < previous.sent_s else GAP_QUIET
+        gap = SubtitleGap(previous.sent_s, current.sent_s, seconds, kind)
+        (stalls if kind == GAP_STALL else quiet).append(gap)
+    last = records[-1].sent_s if records else None
+    if last is not None and meeting.outcome == ENDED and meeting.ended_s is not None:
+        tail = gap_seconds(last, meeting.ended_s, stopped)
+        if tail > gap_limit_s:
+            quiet.append(SubtitleGap(last, meeting.ended_s, tail, GAP_QUIET))
+    return stalls, quiet, longest
 
 
 def judge_continuity(
@@ -206,11 +266,14 @@ def judge_continuity(
     条件が判定できないものがある（測り直し）→ 目標に届いた。
     """
     interruption = classify_interruption(meeting, result)
-    gaps, longest = find_gaps(meeting, gap_limit_s)
+    gaps, quiet_gaps, longest = find_gaps(meeting, gap_limit_s)
     restarts = len(meeting.restart_times)
-    save_failures = sum(1 for error in meeting.errors if error.code == SUBTITLE_SAVE_FAILED_ERROR)
+    error_counts = tuple(sorted(Counter(error.code for error in meeting.errors).items()))
+    breaking = {code: count for code, count in error_counts if code in BREAKING_ERRORS}
     conditions = (
-        _subtitle_condition(interruption, restarts, save_failures, gaps, gap_limit_s, longest),
+        _subtitle_condition(
+            interruption, restarts, breaking, gaps, quiet_gaps, gap_limit_s, longest
+        ),
         _delay_condition(delay),
         _summary_condition(meeting, jobs),
     )
@@ -246,9 +309,11 @@ def judge_continuity(
         duration_s=duration,
         gap_limit_s=gap_limit_s,
         gaps=tuple(gaps),
+        quiet_gaps=tuple(quiet_gaps),
         restart_count=restarts,
-        save_failure_count=save_failures,
+        error_counts=error_counts,
         longest_gap_s=longest,
+        notes=delay.notes,
     )
 
 
@@ -264,8 +329,9 @@ def _hm(seconds: float | None) -> str:
 def _subtitle_condition(
     interruption: Interruption | None,
     restarts: int,
-    save_failures: int,
+    breaking: dict[str, int],
     gaps: list[SubtitleGap],
+    quiet_gaps: list[SubtitleGap],
     gap_limit_s: float,
     longest: float | None,
 ) -> Condition:
@@ -275,24 +341,38 @@ def _subtitle_condition(
         return Condition(name, RESULT_NG, f"字幕が途切れました。{interruption.description}")
     if interruption is not None:
         return Condition(name, RESULT_REDO, "会議が中断したため、判定できません")
+    quiet_note = _quiet_note(quiet_gaps, gap_limit_s)
     problems = []
     if restarts:
         problems.append(f"通訳ワーカーの起動し直しが {restarts} 回ありました")
-    if save_failures:
-        problems.append(f"字幕の保存の失敗が {save_failures} 件ありました")
+    for code, count in breaking.items():
+        problems.append(f"{BREAKING_ERRORS[code]}: {code}（{count} 件）")
     if gaps:
         problems.append(
-            f"字幕が {gap_limit_s:g} 秒を超えて出ない箇所が {len(gaps)} か所ありました"
-            f"（最長 {max(g.seconds for g in gaps):.0f} 秒。"
-            "その間、音声が流れていたかを確かめます）"
+            f"音声がたまっていたのに、字幕が {gap_limit_s:g} 秒を超えて出なかった箇所が "
+            f"{len(gaps)} か所ありました（最長 {max(g.seconds for g in gaps):.0f} 秒）"
         )
     if problems:
-        return Condition(name, RESULT_NG, "。".join(problems))
+        return Condition(
+            name, RESULT_NG, "。".join([*problems, *([quiet_note] if quiet_note else [])])
+        )
     shown = "—" if longest is None else f"{longest:.1f} 秒"
-    return Condition(
-        name,
-        RESULT_OK,
-        f"起動し直し 0 回・保存の失敗 0 件。字幕の間隔の最大は {shown}（基準 {gap_limit_s:g} 秒）",
+    detail = (
+        f"起動し直し 0 回・音声が字幕にならないエラー 0 件。字幕の間隔の最大は {shown}"
+        f"（基準 {gap_limit_s:g} 秒）"
+    )
+    return Condition(name, RESULT_OK, f"{detail}。{quiet_note}" if quiet_note else detail)
+
+
+def _quiet_note(quiet_gaps: list[SubtitleGap], gap_limit_s: float) -> str:
+    """無音の疑いの箇所の注記。判定は変えないことと、確かめることを書く。無ければ空。"""
+    if not quiet_gaps:
+        return ""
+    return (
+        f"要確認（無音の疑い）: 字幕が {gap_limit_s:g} 秒を超えて出ず、その間、音声が届いていない"
+        f"箇所が {len(quiet_gaps)} か所あります"
+        f"（最長 {max(g.seconds for g in quiet_gaps):.0f} 秒）。"
+        "判定は変えていません。その間、音声が流れていたかを確かめます"
     )
 
 

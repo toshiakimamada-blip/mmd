@@ -29,8 +29,11 @@ def render(builder: LogBuilder, **options) -> str:
     return report.render_report(log_reader.read_logs(builder.lines()), **options)
 
 
-def good_meeting() -> LogBuilder:
-    """2 時間の、問題の無い会議。質問を 1 回、会議中に押し、要約はできる。"""
+def good_meeting(gap: tuple[float, float] | None = None) -> LogBuilder:
+    """2 時間の、問題の無い会議。質問を 1 回、会議中に押し、要約はできる。
+
+    gap（始まり, 終わり）を渡すと、その間（秒）は字幕が出ない。
+    """
     builder = LogBuilder()
     builder.meeting_started(MEETING, 0)
     builder.subtitle(MEETING, sent=18, delay=6.0, first_subtitle_ms=18000)
@@ -48,10 +51,22 @@ def good_meeting() -> LogBuilder:
     )
     for sent, delay in ((1900, 60), (1960, 8)):
         builder.subtitle(MEETING, sent=sent, delay=delay)
-    builder.steady_subtitles(MEETING, start=1965, stop=7195, every=5, delay=4.0)
+    if gap is None:
+        builder.steady_subtitles(MEETING, start=1965, stop=7195, every=5, delay=4.0)
+    else:
+        builder.steady_subtitles(MEETING, start=1965, stop=gap[0], every=5, delay=4.0)
+        builder.steady_subtitles(MEETING, start=gap[1], stop=7195, every=5, delay=4.0)
     builder.memory(MEETING, END, "meeting_ended", {"app_server": 40, "interpreter_worker": 1100})
     builder.meeting_ended(MEETING, END)
     builder.job("summary", MEETING, "s1", accepted=END, started=END + 1, finished=END + 600)
+    builder.memory(
+        MEETING,
+        END + 600.1,
+        "job_finished",
+        {"app_server": 40, "generation_worker": 3600},
+        trace_id="s1",
+        job_type="summary",
+    )
     return builder
 
 
@@ -532,22 +547,258 @@ class TestContinuity:
         assert rows["字幕の遅れ"][3] == "**目標に届いた**"
         assert "2 時間に満たない" in section_of(text, "2 時間連続の動作")
 
-    def test_should_list_the_gaps_longer_than_the_limit(self):
+    def test_should_list_the_stalls_longer_than_the_limit(self):
         """
-        【テスト対象】render_report（字幕の間隔が基準を超えた箇所）
-        【テスト内容】3,000〜3,400 秒に字幕が出ない会議の報告書を、基準 180 秒で作る
-        【期待結果】基準を超えた箇所の表に、始まり 0:50:00・終わり 0:56:40・間隔 6 分 40 秒が
-                    出ること
+        【テスト対象】render_report（音声がたまっていたのに、字幕が基準を超えて出なかった箇所）
+        【テスト内容】3,000 秒の字幕のあと、3,400 秒の字幕まで空く。3,400 秒の字幕の先頭の音声は、
+                    2,990 秒に届いていた。基準は 180 秒
+        【期待結果】間隔の表に、種類「音声がたまっていた（不合格）」、始まり 0:50:00・
+                    終わり 0:56:40・
+                    間隔 6 分 40 秒が出ること
         """
         builder = LogBuilder()
         builder.meeting_started(MEETING, 0)
         builder.steady_subtitles(MEETING, start=20, stop=3000, every=5, delay=4.0)
-        builder.steady_subtitles(MEETING, start=3400, stop=7190, every=5, delay=4.0)
+        builder.subtitle(MEETING, sent=3400, delay=410.0)
+        builder.steady_subtitles(MEETING, start=3405, stop=7190, every=5, delay=4.0)
         builder.meeting_ended(MEETING, END)
 
-        rows = table_rows(render(builder, gap_limit_s=180.0), "始まり")
+        rows = table_rows(render(builder, gap_limit_s=180.0), "間隔の種類")
 
-        assert rows == [["0:50:00", "0:56:40", "6 分 40 秒"]]
+        assert rows == [["音声がたまっていた（不合格）", "0:50:00", "0:56:40", "6 分 40 秒"]]
+
+    def test_should_list_a_quiet_gap_as_something_to_check_and_not_as_action_needed(self):
+        """
+        【テスト対象】render_report（無音の疑いの箇所）
+        【テスト内容】3,000〜3,400 秒に字幕が出ないが、そのあとの字幕の先頭の音声は、
+                    3,396 秒に届いた
+                    （その間、音声は届いていない）。ほかに問題は無い 2 時間の会議
+        【期待結果】間隔の表に、種類「無音の疑い（要確認）」が出る。結論は「要対応です」にならず、
+                    「要確認」を、判定を変えていないと添えて書く。2 時間連続の動作は「目標に届いた」
+        """
+        text = render(good_meeting(gap=(3000, 3400)))
+
+        rows = table_rows(text, "間隔の種類")
+        assert rows == [["無音の疑い（要確認）", "0:50:00", "0:56:40", "6 分 40 秒"]]
+        conclusion = section_of(text, "結論（要対応か）")
+        assert "要対応です" not in conclusion
+        assert "要確認" in conclusion
+        assert "判定は変えていません" in conclusion
+        assert {r[0]: r for r in table_rows(text, "項目")}["2 時間連続の動作"][3] == (
+            "**目標に届いた**"
+        )
+
+    def test_should_show_the_error_codes_and_counts_of_the_meeting(self):
+        """
+        【テスト対象】render_report（会議ごとのエラーコードと件数）
+        【テスト内容】文字起こしの失敗 2 件、翻訳の失敗 1 件（字幕を落とさない）、ほかの会議の
+                    文字起こしの失敗 1 件
+        【期待結果】2 時間連続の動作の内訳に、この会議のエラーコードと件数の表が出る。文字起こしの
+                    失敗は「字幕が途切れないの判定に使う」、翻訳の失敗は「使わない」。ほかの会議の
+                    分は入らない。2 時間連続の動作は「目標に届かない」
+        """
+        builder = good_meeting()
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3000, MEETING)
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3100, MEETING)
+        builder.error("SUBTITLE_TRANSLATION_FAILED", 3200, MEETING)
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3300, OTHER_MEETING)
+
+        text = render(builder)
+
+        rows = table_rows(section_of(text, "2 時間連続の動作"), "エラーコード")
+        assert rows == [
+            ["SUBTITLE_TRANSCRIPTION_FAILED", "2", "使う（目標に届かない）"],
+            ["SUBTITLE_TRANSLATION_FAILED", "1", "使わない"],
+        ]
+        assert {r[0]: r for r in table_rows(text, "項目")}["2 時間連続の動作"][3] == (
+            "**目標に届かない**"
+        )
+
+    def test_should_say_that_there_is_no_error_when_none_was_logged(self):
+        """
+        【テスト対象】render_report（エラーログが無い会議）
+        【テスト内容】エラーログが 1 件も無い会議
+        【期待結果】2 時間連続の動作の内訳に、エラーログが無いことが書かれる
+        """
+        text = render(good_meeting())
+
+        assert "この会議のエラーログは、ありません" in section_of(text, "2 時間連続の動作")
+
+
+class TestMemoryScenes:
+    """メモリの場面の網羅。観測できた場面と、できなかった場面。"""
+
+    def test_should_list_observed_and_unobserved_scenes_and_say_only_partly_measured(self):
+        """
+        【テスト対象】render_report（配分が最も厳しい場面を観測できていない会議）
+        【テスト内容】会議中の場面と、会議後に要約を作っている場面のメモリだけが記録された
+                    （会議中に質問を作っている場面の記録が無い）
+        【期待結果】メモリの判定が「一部だけ測定」（「目標に届いた」ではない）。場面の表に、
+                    3 つの場面が並び、会議中に質問を作っている場面は「観測なし」。結論は「測れて
+                    いない項目」に、メモリを一部だけ測れた項目として挙げる
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.subtitle(MEETING, sent=10, delay=4.0, first_subtitle_ms=10000)
+        builder.memory(MEETING, 100, "meeting_ended", {"app_server": 40, "interpreter_worker": 900})
+        builder.meeting_ended(MEETING, 100)
+        builder.memory(MEETING, 400, "job_finished", {"app_server": 40, "generation_worker": 3600})
+
+        text = render(builder)
+
+        rows = table_rows(text, "メモリの場面")
+        assert [(r[0], r[2]) for r in rows] == [
+            ("会議中", "観測できた（1 回）"),
+            ("会議中に質問を作っている", "観測なし"),
+            ("会議後に要約または質問を作っている", "観測できた（1 回）"),
+        ]
+        assert {r[0]: r for r in table_rows(text, "項目")}["メモリ"][3] == "**一部だけ測定**"
+        conclusion = section_of(text, "結論（要対応か）")
+        assert "一部だけ測れた項目は、メモリです" in conclusion
+
+    def test_should_say_reached_when_all_three_scenes_were_observed(self):
+        """
+        【テスト対象】render_report（3 つの場面がそろった会議）
+        【テスト内容】問題の無い 2 時間の会議（3 つの場面のメモリが記録されている）
+        【期待結果】メモリの判定が「目標に届いた」。場面の表に「観測なし」が無い
+        """
+        text = render(good_meeting())
+
+        rows = table_rows(text, "メモリの場面")
+        assert all(r[2].startswith("観測できた") for r in rows)
+        assert {r[0]: r for r in table_rows(text, "項目")}["メモリ"][3] == "**目標に届いた**"
+
+    def test_should_say_the_peak_is_not_a_same_moment_value(self):
+        """
+        【テスト対象】render_report（最大値の合計の扱い）
+        【テスト内容】メモリの節の文面と、表の見出しを見る
+        【期待結果】最大値の合計は、各プロセスのこれまでの最大の和で、同じ時点の値ではないことが
+                    書かれ、表の見出しにも出ること
+        """
+        text = render(good_meeting())
+
+        memory = section_of(text, "メモリの使用量")
+        assert "同じ時点の値ではありません" in memory
+        assert "最大値の合計（MB。同じ時点の値ではない）" in memory
+
+
+class TestNotes:
+    """手順の抜けの注記。判定は変えない。"""
+
+    def test_should_note_the_missing_in_meeting_question_without_changing_the_judgement(self):
+        """
+        【テスト対象】render_report（会議中の質問が無い会議）
+        【テスト内容】会議中に質問を作らない、問題の無い 2 時間の会議
+        【期待結果】字幕の遅れと 2 時間連続の動作が「目標に届いた」のままで、対応表の測った値の欄に
+                    「手順の抜け（会議中の質問が無い）」と、判断待ちである旨が書かれる。
+                    結論は「要対応です」にならない
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.subtitle(MEETING, sent=18, delay=6.0, first_subtitle_ms=18000)
+        builder.steady_subtitles(MEETING, start=25, stop=7195, every=5, delay=4.0)
+        builder.memory(
+            MEETING, END, "meeting_ended", {"app_server": 40, "interpreter_worker": 1100}
+        )
+        builder.meeting_ended(MEETING, END)
+        builder.job("summary", MEETING, "s1", accepted=END, started=END + 1, finished=END + 600)
+
+        text = render(builder)
+
+        rows = {r[0]: r for r in table_rows(text, "項目")}
+        for name in ("字幕の遅れ", "2 時間連続の動作"):
+            assert "手順の抜け（会議中の質問が無い）" in rows[name][2], name
+        assert rows["字幕の遅れ"][3] == "**目標に届いた**"
+        assert rows["2 時間連続の動作"][3] == "**目標に届いた**"
+        conclusion = section_of(text, "結論（要対応か）")
+        assert "要対応です" not in conclusion
+        assert "判断待ち" in conclusion
+
+    def test_should_not_note_when_a_question_was_made_during_the_meeting(self):
+        """
+        【テスト対象】render_report（会議中の質問がある会議）
+        【テスト内容】基準時刻より前に、会議中の質問を作った、問題の無い会議
+        【期待結果】「手順の抜け」の注記が無い
+        """
+        assert "手順の抜け" not in render(good_meeting())
+
+
+class TestUnreadableLines:
+    """読めない字幕の行。"""
+
+    def test_should_show_the_count_and_ask_for_a_redo(self):
+        """
+        【テスト対象】render_report（日時が読めない字幕の行）
+        【テスト内容】遅れが大きいのに、画面へ送った日時が壊れた字幕の行が 2 件ある 2 時間の会議
+        【期待結果】字幕の遅れが「測り直し」。対応表と内訳に、読めない行が 2 件と書かれる。
+                    結論は、測り直しが要る項目に字幕の遅れを挙げる
+        """
+        builder = good_meeting()
+        for sent in (3000, 3010):
+            builder.processing(
+                "subtitle_sent", sent, MEETING, duration_ms=60000, sent_at="壊れた日時"
+            )
+
+        text = render(builder)
+
+        rows = {r[0]: r for r in table_rows(text, "項目")}
+        assert rows["字幕の遅れ"][3] == "**測り直し**"
+        assert "日時が読めない字幕の行が 2 件" in rows["字幕の遅れ"][2]
+        assert "日時が読めない字幕の行が 2 件" in section_of(text, "字幕の遅れ")
+        assert "測り直しが要る項目は、字幕の遅れ" in section_of(text, "結論（要対応か）")
+
+
+class TestStartupNote:
+    """会議開始時の待ち時間に入る時間。"""
+
+    def test_should_say_that_the_time_until_the_audio_starts_is_included(self):
+        """
+        【テスト対象】render_report（会議開始時の待ち時間の注意）
+        【テスト内容】会議開始時の待ち時間の節と、対応表の目標の欄を見る
+        【期待結果】会議を作ってから、利用者が音声を流し始めるまでの時間も入ることが書かれる
+        """
+        text = render(good_meeting())
+
+        assert "利用者が音声を流し始めるまでの時間も入ります" in section_of(
+            text, "会議開始時の待ち時間"
+        )
+        rows = {r[0]: r for r in table_rows(text, "項目")}
+        assert "音声を流し始めるまでの時間を含む" in rows["会議開始時の待ち時間"][1]
+
+
+class TestTrendAndDefaults:
+    """推移表の件数と、既定値。"""
+
+    def test_should_count_the_trend_over_limit_by_the_same_rule_as_the_judgement(self):
+        """
+        【テスト対象】render_report（推移表の「区間の外で 10 秒超」）
+        【テスト内容】会議の開始から 2 時間を超えて届いた発話の字幕（遅れ 30 秒）が、
+                    区間の外にある。
+                    判定は、2 時間を超えた発話を数えない
+        【期待結果】推移表の「区間の外で 10 秒超」の合計が、判定の件数（0 件）と同じ 0 になる
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=7190, every=5, delay=4.0)
+        builder.subtitle(MEETING, sent=7231, delay=30.0, received=7201)
+        builder.meeting_ended(MEETING, 7320)
+
+        text = render(builder)
+
+        rows = table_rows(text, "経過時間")
+        assert sum(int(row[6]) for row in rows) == 0
+        assert "10 秒を超えた字幕 0 件" in section_of(text, "字幕の遅れ")
+
+    def test_should_use_the_one_default_gap_limit_everywhere(self):
+        """
+        【テスト対象】render_report と build_meeting_report の、字幕の間隔の基準の既定
+        【テスト内容】2 つの関数の、引数の既定値を、定数 DEFAULT_GAP_SECONDS と比べる
+        【期待結果】どちらも同じ（180.0 を、あちこちに直書きしない）
+        """
+        from measure_report.constants import DEFAULT_GAP_SECONDS
+
+        assert report.render_report.__kwdefaults__["gap_limit_s"] == DEFAULT_GAP_SECONDS
+        assert report.build_meeting_report.__kwdefaults__["gap_limit_s"] == DEFAULT_GAP_SECONDS
 
 
 class TestCommand:

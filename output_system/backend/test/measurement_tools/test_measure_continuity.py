@@ -152,6 +152,38 @@ class TestClassifyInterruption:
         assert found is not None and found.cause == CAUSE_APP
         assert "アプリが突然止まりました" in found.description
 
+    def test_should_blame_the_app_when_a_shutdown_follows_the_start_before_any_recovery(self):
+        """
+        【テスト対象】classify_interruption（終了も中断の記録も無く、復旧の記録がまだ無い）
+        【テスト内容】会議の開始のあとに、uvicorn の「Shutting down」があり、次の起動の復旧の記録は
+                    まだ無い（ログが、停止のあとで終わっている）
+        【期待結果】原因はアプリ側（アプリが止まった）。復旧の記録を待たずに判定できる
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=500, every=5, delay=4.0)
+        builder.runtime("Shutting down", 600)
+
+        found = classify(builder)
+
+        assert found is not None and found.cause == CAUSE_APP
+        assert "アプリが止まった" in found.description
+
+    def test_should_not_blame_the_app_for_a_shutdown_before_the_meeting_started(self):
+        """
+        【テスト対象】classify_interruption（会議の開始の前の停止の知らせ）
+        【テスト内容】会議の開始の前に「Shutting down」があり、会議には終了も中断の記録も無い
+        【期待結果】会議の間の停止ではないので、原因は判定できない
+        """
+        builder = LogBuilder()
+        builder.runtime("Shutting down", -100)
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=500, every=5, delay=4.0)
+
+        found = classify(builder)
+
+        assert found is not None and found.cause == CAUSE_UNKNOWN
+
     @pytest.mark.parametrize(
         ("recovery_at", "interrupted"),
         [(-50, 1), (900, 0)],
@@ -296,14 +328,41 @@ class TestJudgeContinuity:
         judgement = judge(builder)
 
         assert judgement.result == RESULT_NG
-        assert "字幕の保存の失敗が 2 件" in judgement.conditions[0].detail
+        assert "SUBTITLE_SAVE_FAILED（2 件）" in judgement.conditions[0].detail
 
-    def test_should_fail_when_no_subtitle_appears_for_longer_than_the_gap_limit(self):
+    def test_should_fail_when_audio_was_waiting_during_a_long_gap(self):
         """
-        【テスト対象】judge_continuity（字幕が長く出なかった箇所）
-        【テスト内容】3,000 秒から 3,300 秒まで、字幕が 1 件も出ない（基準は 180 秒）
-        【期待結果】結果は「目標に届かない」。条件 1 に、基準を超えた箇所と最長の秒数が書かれ、
-                    音声が流れていたかを確かめると添えられること
+        【テスト対象】judge_continuity（字幕が長く出ず、その間、音声がたまっていた箇所）
+        【テスト内容】3,000 秒に字幕を送ったあと、3,300 秒まで字幕が出ない（基準は 180 秒）。
+                    3,300 秒の字幕の先頭の音声は、2,990 秒に届いていた（前の字幕を送る前から、
+                    たまっていた）
+        【期待結果】結果は「目標に届かない」。条件 1 に、音声がたまっていた箇所と、
+                    最長の秒数が書かれる
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=3000, every=5, delay=4.0)
+        builder.subtitle(MEETING, sent=3300, delay=310.0)
+        builder.steady_subtitles(MEETING, start=3305, stop=7190, every=5, delay=4.0)
+        builder.meeting_ended(MEETING, END)
+        builder.job("summary", MEETING, "s1", accepted=END, started=END + 1, finished=END + 300)
+
+        judgement = judge(builder)
+
+        assert judgement.result == RESULT_NG
+        assert len(judgement.gaps) == 1
+        assert judgement.longest_gap_s == 300.0
+        detail = judgement.conditions[0].detail
+        assert "音声がたまっていたのに、字幕が 180 秒を超えて出なかった箇所が 1 か所" in detail
+        assert "最長 300 秒" in detail
+
+    def test_should_not_fail_but_ask_to_check_a_long_quiet_gap(self):
+        """
+        【テスト対象】judge_continuity（字幕が長く出ず、そのあとの音声が、間隔の始まりより後に届いた箇所）
+        【テスト内容】3,000 秒から 3,300 秒まで、字幕が 1 件も出ない（基準は 180 秒）。
+                    3,300 秒の字幕の先頭の音声は、3,296 秒に届いた（その間、届いた音声は無かった）
+        【期待結果】無音だった可能性が高いので、「目標に届かない」にしない。結果は「目標に届いた」。
+                    条件 1 に、「要確認（無音の疑い）」と、箇所の数が書かれること
         """
         builder = LogBuilder()
         builder.meeting_started(MEETING, 0)
@@ -314,13 +373,122 @@ class TestJudgeContinuity:
 
         judgement = judge(builder)
 
+        assert judgement.result == RESULT_OK
+        assert judgement.conditions[0].result == RESULT_OK
+        assert judgement.gaps == ()
+        assert len(judgement.quiet_gaps) == 1
+        assert "要確認（無音の疑い）" in judgement.conditions[0].detail
+        assert "1 か所" in judgement.conditions[0].detail
+
+    def test_should_ask_to_check_a_long_quiet_time_before_the_meeting_end(self):
+        """
+        【テスト対象】judge_continuity（最後の字幕から会議の終了までの静かな時間）
+        【テスト内容】最後の字幕を 6,000 秒に送り、会議は 7,200 秒に終わる（基準は 180 秒）。
+                    エラーは無い
+        【期待結果】会議の終了までの間も見るが、無音の可能性が高いので「目標に届かない」にせず、
+                    「要確認（無音の疑い）」として別に出すこと
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=6000, every=5, delay=4.0)
+        builder.meeting_ended(MEETING, END)
+        builder.job("summary", MEETING, "s1", accepted=END, started=END + 1, finished=END + 300)
+
+        judgement = judge(builder)
+
+        assert judgement.result == RESULT_OK
+        assert [(gap.kind, gap.seconds) for gap in judgement.quiet_gaps] == [("quiet", 1200.0)]
+
+    def test_should_see_a_stall_inside_an_excluded_section_too(self):
+        """
+        【テスト対象】find_gaps（除く区間の中の字幕の間隔）
+        【テスト内容】質問の作成による区間（1,000〜1,340 秒）の中で、1,100 秒の字幕のあと、
+                    1,340 秒の
+                    字幕まで 240 秒空き、その字幕の先頭の音声は 1,095 秒に届いていた
+        【期待結果】区間の中でも、音声がたまっていた箇所として見つかり、「目標に届かない」
+                    （除く区間でも、字幕が途切れないことは確かめる）
+        """
+        builder = LogBuilder()
+        builder.meeting_started(MEETING, 0)
+        builder.steady_subtitles(MEETING, start=20, stop=995, every=5, delay=4.0)
+        builder.job("questions", MEETING, "q1", accepted=1000, started=1010, finished=1300)
+        builder.subtitle(MEETING, sent=1100, delay=50.0)
+        builder.subtitle(MEETING, sent=1340, delay=245.0)
+        builder.steady_subtitles(MEETING, start=1345, stop=7190, every=5, delay=4.0)
+        builder.meeting_ended(MEETING, END)
+        builder.job("summary", MEETING, "s1", accepted=END, started=END + 1, finished=END + 300)
+
+        judgement = judge(builder)
+
+        assert [(gap.kind, gap.seconds) for gap in judgement.gaps] == [("stall", 240.0)]
+        assert judgement.conditions[0].result == RESULT_NG
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "SUBTITLE_TRANSCRIPTION_FAILED",
+            "SYSTEM_INTERPRETER_NOT_RESPONDING",
+            "SYSTEM_INTERPRETER_FAILED",
+            "SYSTEM_INTERPRETER_EXITED",
+        ],
+    )
+    def test_should_fail_when_an_error_that_leaves_audio_without_subtitles_was_logged(self, code):
+        """
+        【テスト対象】judge_continuity（音声が字幕にならないエラー）
+        【テスト内容】会議番号つきで、文字起こしの失敗（区切りを飛ばす）・通訳ワーカーが応答しない
+                    （残りの音声が字幕にならない）・通訳ワーカーのエラー・通訳ワーカーが止まった、の
+                    エラーログが 1 件ある 2 時間の会議（字幕・遅れ・要約は問題なし）
+        【期待結果】結果は「目標に届かない」。条件 1 が「目標に届かない」で、エラーコードと件数が
+                    書かれること
+        """
+        builder = full_meeting()
+        builder.error(code, 3000, MEETING)
+
+        judgement = judge(builder)
+
         assert judgement.result == RESULT_NG
-        assert len(judgement.gaps) == 1
-        assert judgement.longest_gap_s == 300.0
-        detail = judgement.conditions[0].detail
-        assert "180 秒を超えて出ない箇所が 1 か所" in detail
-        assert "最長 300 秒" in detail
-        assert "音声が流れていたかを確かめます" in detail
+        assert judgement.conditions[0].result == RESULT_NG
+        assert f"{code}（1 件）" in judgement.conditions[0].detail
+
+    def test_should_count_the_errors_of_the_meeting_by_code(self):
+        """
+        【テスト対象】judge_continuity（会議ごとのエラーコードと件数）
+        【テスト内容】文字起こしの失敗 2 件、翻訳の失敗 1 件（日本語訳が空の字幕を残すだけ）が、
+                    この会議に
+                    あり、ほかの会議にも文字起こしの失敗 1 件がある
+        【期待結果】この会議のエラーの件数が、コードごとに数えられ（ほかの会議の分は入らず）、
+                    文字起こしの失敗が条件 1 を「目標に届かない」にすること
+        """
+        builder = full_meeting()
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3000, MEETING)
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3100, MEETING)
+        builder.error("SUBTITLE_TRANSLATION_FAILED", 3200, MEETING)
+        builder.error("SUBTITLE_TRANSCRIPTION_FAILED", 3300, OTHER_MEETING)
+
+        judgement = judge(builder)
+
+        assert dict(judgement.error_counts) == {
+            "SUBTITLE_TRANSCRIPTION_FAILED": 2,
+            "SUBTITLE_TRANSLATION_FAILED": 1,
+        }
+        assert "SUBTITLE_TRANSCRIPTION_FAILED（2 件）" in judgement.conditions[0].detail
+        assert "SUBTITLE_TRANSLATION_FAILED" not in judgement.conditions[0].detail
+
+    def test_should_not_fail_for_errors_that_do_not_drop_audio_or_belong_to_another_meeting(self):
+        """
+        【テスト対象】judge_continuity（字幕を落とさないエラー・ほかの会議のエラー）
+        【テスト内容】翻訳の失敗（日本語訳が空の字幕を保存して続ける）と、ほかの会議の通訳ワーカーの
+                    エラーだけがある 2 時間の会議
+        【期待結果】条件 1 は「目標に届いた」。結果も「目標に届いた」
+        """
+        builder = full_meeting()
+        builder.error("SUBTITLE_TRANSLATION_FAILED", 3000, MEETING)
+        builder.error("SYSTEM_INTERPRETER_FAILED", 3100, OTHER_MEETING)
+
+        judgement = judge(builder)
+
+        assert judgement.conditions[0].result == RESULT_OK
+        assert judgement.result == RESULT_OK
 
     def test_should_use_the_given_gap_limit(self):
         """

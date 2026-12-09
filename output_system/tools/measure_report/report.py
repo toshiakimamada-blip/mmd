@@ -22,8 +22,21 @@ from typing import Final
 
 from . import creation as creation_rules
 from . import memory as memory_rules
+from .constants import (
+    DEFAULT_GAP_SECONDS,
+    DEFAULT_LIMIT_SECONDS,
+    QUESTION_JOB,
+    RESULT_NG,
+    RESULT_PARTIAL,
+    RESULT_REDO,
+    RESULT_UNMEASURED,
+    SUMMARY_JOB,
+)
 from .continuity import (
+    BREAKING_ERRORS,
     CAUSE_APP,
+    GAP_QUIET,
+    WORKER_UNAVAILABLE_ERROR,
     ContinuityJudgement,
     judge_continuity,
 )
@@ -37,17 +50,13 @@ from .creation import (
 )
 from .delay_judgement import (
     DEFAULT_CUTOFF_MINUTES,
-    DEFAULT_LIMIT_SECONDS,
-    RESULT_NG,
-    RESULT_OK,
-    RESULT_REDO,
     WINDOW_SECONDS,
     DelayJudgement,
     SectionOutcome,
     judge_delay,
 )
 from .log_reader import MeetingStats, ReadResult
-from .memory import MemoryEvaluation, evaluate_memory
+from .memory import MemoryEvaluation, SceneCoverage, evaluate_memory, scene_coverage
 from .sections import (
     KIND_LABELS,
     STATUS_CUT_AT_END,
@@ -67,8 +76,6 @@ from .values import (
     percentile,
     table,
 )
-
-RESULT_UNMEASURED: Final = creation_rules.RESULT_UNMEASURED
 
 # 開発環境の参考値。開発環境の測定レポート（2026 年 12 月 1〜2 日の測定）の対応表から写した値。
 # 会議アプリ（Teams など）を動かさない状態の値で、目標の判定には使わない。
@@ -143,7 +150,7 @@ def build_meeting_report(
     *,
     limit_s: float = DEFAULT_LIMIT_SECONDS,
     cutoff_minutes: float = DEFAULT_CUTOFF_MINUTES,
-    gap_limit_s: float = 180.0,
+    gap_limit_s: float = DEFAULT_GAP_SECONDS,
 ) -> MeetingReport:
     """会議 1 件の判定を、すべて求める。"""
     jobs = list(result.jobs.values())
@@ -168,8 +175,8 @@ def build_meeting_report(
     items = [
         _delay_item(meeting, delay),
         _continuity_item(continuity),
-        _creation_item(rows, creation_rules.QUESTION_JOB),
-        _creation_item(rows, creation_rules.SUMMARY_JOB, meeting),
+        _creation_item(rows, QUESTION_JOB),
+        _creation_item(rows, SUMMARY_JOB, meeting),
         _startup_item(startup),
         _memory_item(memory),
     ]
@@ -199,8 +206,14 @@ def _delay_item(meeting: MeetingStats, delay: DelayJudgement) -> ItemRow:
         measured = f"区間の外の字幕はありません。{sections_text}"
     else:
         measured = "判定に使える字幕がありません"
+    if delay.unusable_count:
+        measured += (
+            f"。日時が読めない字幕の行が {delay.unusable_count} 件あります（判定に使えません）"
+        )
     if delay.result == RESULT_REDO:
         measured += f"。測り直し: {delay.reasons[0]}"
+    if delay.notes:
+        measured += f"。注記: {delay.notes[0].split(': ')[0]}。判定は変えていません"
     return ItemRow(
         "字幕の遅れ",
         f"{delay.limit_s:g} 秒以内（除く区間の外。除く区間は、戻らなければ目標に届かない）",
@@ -215,6 +228,10 @@ def _continuity_item(continuity: ContinuityJudgement) -> ItemRow:
     measured = f"会議の長さ {duration_text(continuity.duration_s)}。" + "／".join(parts)
     if continuity.result == RESULT_REDO and continuity.reasons:
         measured += f"。測り直し: {continuity.reasons[0]}"
+    if continuity.quiet_gaps:
+        measured += f"。要確認（無音の疑い）{len(continuity.quiet_gaps)} か所。判定は変えていません"
+    if continuity.notes:
+        measured += f"。注記: {continuity.notes[0].split(': ')[0]}。判定は変えていません"
     return ItemRow(
         "2 時間連続の動作",
         "2 時間、字幕が途切れず、遅れが目標に届き、終了後に要約ができる（仮置き）",
@@ -227,7 +244,7 @@ def _creation_item(
     rows: list[CreationRow], kind: str, meeting: MeetingStats | None = None
 ) -> ItemRow:
     """質問または要約の作成時間の行。"""
-    if kind == creation_rules.QUESTION_JOB:
+    if kind == QUESTION_JOB:
         name = "質問の作成時間"
         goal = f"ボタンを押してから {QUESTION_LIMIT_SECONDS / 60:g} 分以内（仮置き）"
     else:
@@ -237,7 +254,7 @@ def _creation_item(
         if length is not None:
             goal += f"。この会議では {duration_text(length / 1000 * 0.25)}"
     targets = [row for row in rows if row.kind == kind]
-    if kind == creation_rules.SUMMARY_JOB:
+    if kind == SUMMARY_JOB:
         at_end = [row for row in targets if row.scene == creation_rules.SCENE_SUMMARY_AT_END]
         targets = at_end or targets
     result = creation_rules.overall_result(rows, kind)
@@ -254,7 +271,10 @@ def _creation_item(
 
 def _startup_item(startup: StartupWait) -> ItemRow:
     """会議開始時の待ち時間の行。"""
-    goal = f"開始ボタンを押してから、字幕が出始めるまで {startup.limit_s / 60:g} 分以内（仮置き）"
+    goal = (
+        f"開始ボタンを押してから、字幕が出始めるまで {startup.limit_s / 60:g} 分以内（仮置き）。"
+        "会議を作ってから、利用者が音声を流し始めるまでの時間を含む"
+    )
     measured = (
         "最初の字幕の記録がありません"
         if startup.seconds is None
@@ -264,18 +284,28 @@ def _startup_item(startup: StartupWait) -> ItemRow:
 
 
 def _memory_item(evaluations: list[MemoryEvaluation]) -> ItemRow:
-    """メモリの行。もっとも配分に近かった場面を示す。"""
+    """メモリの行。観測できた場面と、できなかった場面を並べ、もっとも配分に近かった場面を示す。"""
     goal = "場面ごとの配分に収まる（会議中 2.5GB・会議中に質問を作っている間 7.0GB など。仮置き）"
     result = memory_rules.overall_result(evaluations)
+    coverage = scene_coverage(evaluations)
+    seen = [c.scene for c in coverage if c.observed_count]
+    unseen = [c.scene for c in coverage if not c.observed_count]
+    scenes = (
+        f"観測できた場面 {len(seen)}／{len(coverage)}"
+        + (f"（{'・'.join(seen)}）" if seen else "")
+        + (f"。観測できなかった場面: {'・'.join(unseen)}" if unseen else "")
+    )
     measured_items = [item for item in evaluations if item.ratio is not None]
     if not measured_items:
-        return ItemRow("メモリ", goal, "配分と比べられる記録がありません", result)
+        return ItemRow("メモリ", goal, f"配分と比べられる記録がありません。{scenes}", result)
     worst = max(measured_items, key=lambda item: item.ratio or 0.0)
     measured = (
-        f"もっとも配分に近い場面は「{worst.scene}」。4 プロセスの合計 "
+        f"{scenes}。もっとも配分に近い場面は「{worst.scene}」。4 プロセスの合計 "
         f"{megabytes_text(worst.total_mb)}MB／配分 {megabytes_text(worst.budget_mb)}MB"
         f"（{(worst.ratio or 0) * 100:.0f}%）"
     )
+    if result == RESULT_PARTIAL and any(c.strictest and not c.observed_count for c in coverage):
+        measured += "。配分が最も厳しい場面を観測できていないため、収まったとは言えません"
     return ItemRow("メモリ", goal, measured, result)
 
 
@@ -292,7 +322,7 @@ def render_report(
     *,
     limit_s: float = DEFAULT_LIMIT_SECONDS,
     cutoff_minutes: float = DEFAULT_CUTOFF_MINUTES,
-    gap_limit_s: float = 180.0,
+    gap_limit_s: float = DEFAULT_GAP_SECONDS,
     generated_at: float | None = None,
 ) -> str:
     """報告書（Markdown）を作る。会議が 1 件も無いときは、会議が無いことだけを書く。
@@ -346,21 +376,23 @@ def _conclusion(reports: list[MeetingReport], result: ReadResult) -> list[str]:
 
 
 def _conclusion_of(report: MeetingReport) -> list[str]:
-    """会議 1 件の結論。要対応・測り直し・未測定を、先に書く。"""
-    by_result: dict[str, list[str]] = {RESULT_NG: [], RESULT_REDO: [], RESULT_UNMEASURED: []}
+    """会議 1 件の結論。要対応・測り直し・測れていない項目を、先に書く。"""
+    by_result: dict[str, list[str]] = {
+        RESULT_NG: [],
+        RESULT_REDO: [],
+        RESULT_PARTIAL: [],
+        RESULT_UNMEASURED: [],
+    }
     for item in report.items:
         if item.result in by_result:
             by_result[item.result].append(item.name)
     identity = f"会議 `{report.meeting.meeting_id}`"
-    ng, redo, unmeasured = (
-        by_result[RESULT_NG],
-        by_result[RESULT_REDO],
-        by_result[RESULT_UNMEASURED],
-    )
+    ng, redo = by_result[RESULT_NG], by_result[RESULT_REDO]
+    partial, unmeasured = by_result[RESULT_PARTIAL], by_result[RESULT_UNMEASURED]
     lines: list[str] = []
     if ng:
         lines.append(f"- {identity}: **要対応です。** 目標に届かない項目は、{'・'.join(ng)}です。")
-    elif redo or unmeasured:
+    elif redo or partial or unmeasured:
         lines.append(f"- {identity}: 目標に届かない項目はありません。")
     else:
         lines.append(f"- {identity}: **要対応の項目はありません。** すべての目標に届きました。")
@@ -368,8 +400,18 @@ def _conclusion_of(report: MeetingReport) -> list[str]:
         lines.append(
             f"  - 測り直しが要る項目は、{'・'.join(redo)}です。理由は、下の各節にあります。"
         )
+    if partial:
+        lines.append(
+            f"  - 一部だけ測れた項目は、{'・'.join(partial)}です。"
+            "観測できた場面と、できなかった場面は、下の各節にあります。"
+        )
     if unmeasured:
         lines.append(f"  - 測れていない項目は、{'・'.join(unmeasured)}です。")
+    checks = _checks(report)
+    if checks:
+        lines.append(
+            "  - 要確認（判定は変えていません。「要対応」の理由にしません）: " + "／".join(checks)
+        )
     if _decision_pieces(report):
         lines.append(
             "  - 利用者に決めてほしいことと、候補の手立ては、"
@@ -377,6 +419,21 @@ def _conclusion_of(report: MeetingReport) -> list[str]:
         )
     lines.append("")
     return lines
+
+
+def _checks(report: MeetingReport) -> list[str]:
+    """要確認の項目。判定は変えない。無音の疑いの箇所と、手順の抜け。"""
+    checks: list[str] = []
+    quiet = report.continuity.quiet_gaps
+    if quiet:
+        checks.append(
+            f"字幕が {report.continuity.gap_limit_s:g} 秒を超えて出ず、その間、音声が届いていない"
+            f"箇所が {len(quiet)} か所あります（無音の疑い）。"
+            "その間、音声が流れていたかを確かめます"
+        )
+    for note in report.delay.notes:
+        checks.append(f"{note.split(': ')[0]}。会議中に質問を作るかは、利用者の判断待ちです")
+    return checks
 
 
 def _meeting_section(
@@ -455,6 +512,15 @@ def _delay_facts(report: MeetingReport, limit_s: float, cutoff_minutes: float) -
     for reason in delay.reasons:
         out.append(f"- {reason}")
     if delay.reasons:
+        out.append("")
+    if delay.unusable_count:
+        out.append(
+            f"日時が読めず、判定に使えなかった字幕の行: {delay.unusable_count} 件。"
+            "遅れが大きい字幕が含まれていた可能性があるため、判定は測り直しにしています。"
+        )
+        out.append("")
+    for note in delay.notes:
+        out.append(f"注記: {note}。")
         out.append("")
     out.append(
         "区間の外の字幕（判定の対象）: "
@@ -575,19 +641,23 @@ def _trend(report: MeetingReport, delay: DelayJudgement) -> list[str]:
     if origin is None or not meeting.subtitles:
         return []
     width = TREND_BUCKET_MINUTES * 60
-    buckets: dict[int, list[tuple[float, bool]]] = {}
+    buckets: dict[int, list[tuple[float, bool, bool]]] = {}
     groups = [outcome.section for outcome in delay.outcomes]
+    # 「区間の外で目標を超えた」は、判定と同じ規則（2 時間以内に届いた発話だけ）で数える。
+    over_ids = {id(subtitle) for subtitle in delay.over_limit}
     for subtitle in meeting.subtitles:
         if subtitle.sent_s is None or subtitle.delay_ms is None:
             continue
         index = max(int((subtitle.sent_s - origin) // width), 0)
         inside = any(group.contains(subtitle.sent_s) for group in groups)
-        buckets.setdefault(index, []).append((subtitle.delay_ms / 1000, inside))
+        buckets.setdefault(index, []).append(
+            (subtitle.delay_ms / 1000, inside, id(subtitle) in over_ids)
+        )
     rows = []
     for index in sorted(buckets):
         values = buckets[index]
-        delays = [delay_s for delay_s, _ in values]
-        over = sum(1 for delay_s, inside in values if delay_s > delay.limit_s and not inside)
+        delays = [delay_s for delay_s, _, _ in values]
+        over = sum(1 for _, _, counted in values if counted)
         rows.append(
             [
                 f"{index * TREND_BUCKET_MINUTES}〜{(index + 1) * TREND_BUCKET_MINUTES} 分",
@@ -595,7 +665,7 @@ def _trend(report: MeetingReport, delay: DelayJudgement) -> list[str]:
                 _sec(median(delays)),
                 _sec(percentile(delays, 95)),
                 _sec(max(delays)),
-                str(sum(1 for _, inside in values if inside)),
+                str(sum(1 for _, inside, _ in values if inside)),
                 str(over),
             ]
         )
@@ -681,11 +751,14 @@ def _startup_and_memory_facts(report: MeetingReport) -> list[str]:
             [
                 f"会議を作ってから、最初の字幕を画面へ送るまで {duration_text(startup.seconds)}"
                 f"（目標 {duration_text(startup.limit_s)}。仮置き）。判定: **{startup.result}**。"
-                "ブラウザーの共有の確認に答えている時間は含みません。",
+                "ブラウザーの共有の確認に答えている時間は含みません。"
+                "会議を作ってから、利用者が音声を流し始めるまでの時間も入ります"
+                "（「会議中」の画面に移ってから、音声を流し始めるのが遅いと、長くなります）。",
                 "",
             ]
         )
     out.extend(["#### メモリの使用量", ""])
+    out.extend(_memory_scenes(report))
     if not report.memory:
         out.extend(["メモリの記録（process_memory）はありません。", ""])
         return out
@@ -706,7 +779,7 @@ def _startup_and_memory_facts(report: MeetingReport) -> list[str]:
                 "合計（MB）",
                 "配分（MB）",
                 "割合",
-                "最大値の合計（MB）",
+                "最大値の合計（MB。同じ時点の値ではない）",
                 "判定",
             ],
             rows,
@@ -714,6 +787,42 @@ def _startup_and_memory_facts(report: MeetingReport) -> list[str]:
     )
     out.append("")
     return out
+
+
+def _memory_scenes(report: MeetingReport) -> list[str]:
+    """メモリの、観測できた場面と、観測できなかった場面。"""
+    coverage = scene_coverage(report.memory)
+    result = memory_rules.overall_result(report.memory)
+    out = [f"判定: **{result}**。"]
+    out.append("")
+    out.append(
+        "実際に使う状態の測定では、次の 3 つの場面が起きます。配分が最も厳しいのは、"
+        "会議中に質問を作っている場面です（アプリが使えるメモリ約 8GB に対して、配分 7.0GB）。"
+        "観測できなかった場面があるときは、配分に収まったとは言えないため、"
+        "「一部だけ測定」にします。"
+    )
+    out.append("")
+    out.extend(
+        table(
+            ["メモリの場面", "配分（MB）", "観測", "最も高い使用率", "備考"], _scene_rows(coverage)
+        )
+    )
+    out.append("")
+    return out
+
+
+def _scene_rows(coverage: list[SceneCoverage]) -> list[list[str]]:
+    """場面の表の行。"""
+    return [
+        [
+            entry.scene,
+            megabytes_text(entry.budget_mb),
+            f"観測できた（{entry.observed_count} 回）" if entry.observed_count else "観測なし",
+            "—" if entry.worst_ratio is None else f"{entry.worst_ratio * 100:.0f}%",
+            "配分に最も余裕が無い場面" if entry.strictest else "",
+        ]
+        for entry in coverage
+    ]
 
 
 def _memory_row(item: MemoryEvaluation, meeting: MeetingStats) -> list[str]:
@@ -764,24 +873,59 @@ def _continuity_facts(report: MeetingReport) -> list[str]:
                 "ログに出ます。PC の停止やスリープが原因ではなかったかを、利用者に確かめます。"
             )
         out.append("")
-    if continuity.gaps:
-        out.extend(["字幕の間隔が基準を超えた箇所", ""])
+    out.extend(_error_table(report))
+    gaps = [*continuity.gaps, *continuity.quiet_gaps]
+    if gaps:
+        out.extend(
+            [
+                f"字幕の間隔が基準（{continuity.gap_limit_s:g} 秒）を超えた箇所（除く区間の中も"
+                "含みます）。間隔のあとの字幕の先頭の音声が、間隔の始まりより前に届いていた箇所は、"
+                "音声がたまっていた停滞で、目標に届かないにします。始まりより後に届いた箇所と、"
+                "最後の字幕から会議の終了までの間は、音声が届いていない無音の疑いで、判定は変えず、"
+                "要確認にします。",
+                "",
+            ]
+        )
         origin = report.meeting.started_s
         out.extend(
             table(
-                ["始まり", "終わり", "間隔"],
+                ["間隔の種類", "始まり", "終わり", "間隔"],
                 [
                     [
+                        "無音の疑い（要確認）"
+                        if gap.kind == GAP_QUIET
+                        else "音声がたまっていた（不合格）",
                         elapsed_text(gap.start_s, origin),
                         elapsed_text(gap.end_s, origin),
                         duration_text(gap.seconds),
                     ]
-                    for gap in continuity.gaps
+                    for gap in sorted(gaps, key=lambda item: item.start_s)
                 ],
             )
         )
         out.append("")
     return out
+
+
+def _error_table(report: MeetingReport) -> list[str]:
+    """この会議の、エラーログのコードと件数。字幕が途切れないの判定に使うかも示す。"""
+    counts = report.continuity.error_counts
+    if not counts:
+        return ["この会議のエラーログは、ありません。", ""]
+    out = ["この会議のエラーログ（会議番号つき）の、コードと件数", ""]
+    rows = [[code, str(count), _error_use(code)] for code, count in counts]
+    out.extend(table(["エラーコード", "件数", "字幕が途切れないの判定"], rows))
+    out.append("")
+    return out
+
+
+def _error_use(code: str) -> str:
+    """エラーコードを、字幕が途切れないの判定に使うか。"""
+    if code in BREAKING_ERRORS:
+        return "使う（目標に届かない）"
+    if code == WORKER_UNAVAILABLE_ERROR:
+        return "使う（アプリ側の中断）"
+    return "使わない"
 
 
 # --- 原因の推測と、候補の手立て（意見） -------------------------------------------------------
@@ -957,4 +1101,4 @@ def _appendix(reports: Iterable[MeetingReport], result: ReadResult, limit_s: flo
     return out
 
 
-__all__ = ["RESULT_NG", "RESULT_OK", "MeetingReport", "build_meeting_report", "render_report"]
+__all__ = ["MeetingReport", "build_meeting_report", "render_report"]

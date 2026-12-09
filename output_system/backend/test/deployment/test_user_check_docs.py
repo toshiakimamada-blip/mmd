@@ -610,3 +610,50 @@ def test_should_keep_the_ai_part_out_of_the_users_part_of_the_measure_doc():
 
     for word in ("集計コマンド", "出力先の作業フォルダ", "ログを取り出し"):
         assert word not in users, word
+
+
+def test_should_tell_the_user_to_use_the_measure_doc_after_the_question_button_is_added():
+    """
+    【テスト対象】measure-real-use.md の利用者向けの冒頭（結論と、かかる時間）
+    【テスト内容】質問を作るボタンが画面に加わってから使う旨が、冒頭にあるかを見る
+    【期待結果】「質問を作るボタンが画面に加わってから使います」と書かれている
+                （画面にボタンが無いまま、利用者が手順書を始めないように）
+    """
+    section = section_of(read_doc("measure-real-use.md"), "結論と、かかる時間")
+
+    assert "質問を作るボタンが画面に加わってから使います" in section
+
+
+def test_should_keep_the_in_meeting_questions_until_the_decision_is_made():
+    """
+    【テスト対象】measure-real-use.md の「質問を押す時機」の表と、「手順」の質問の手順
+    【テスト内容】会議中の質問（1 回目・2 回目）と、会議のあとの質問（3 回目・4 回目）の、
+                  いまの扱いを見る
+    【期待結果】会議中の質問は、判断が出るまで行わないと書かれ、会議のあとの質問には、そう書かれない。
+                手順にも、会議中の質問は判断が出るまで行わないことと、会議のあとの質問が別に書かれる
+                （会議中に質問を作るかは、利用者の判断待ちのため）
+    """
+    text = read_doc("measure-real-use.md")
+    rows = [
+        line
+        for line in section_of(text, "質問を押す時機").splitlines()
+        if re.match(r"\| \d 回目 \|", line)
+    ]
+    steps = section_of(text, "手順")
+
+    assert len(rows) == 4
+    assert all("判断が出るまで行いません" in row for row in rows[:2])
+    assert not any("判断が出るまで" in row for row in rows[2:])
+    assert "会議中の質問は、判断が出るまで行いません" in steps
+    assert "会議のあとの質問" in steps
+
+
+def test_should_say_that_the_time_until_the_audio_starts_counts_in_the_startup_wait():
+    """
+    【テスト対象】measure-real-use.md の「手順」（会議開始時の待ち時間）
+    【テスト内容】「会議中」の画面に移ってから、音声を流し始めるまでの時間が、開始待ちに入る旨を探す
+    【期待結果】書かれている。利用者が、「会議中」の画面に移ったら、すぐに音声を流すため
+    """
+    steps = section_of(read_doc("measure-real-use.md"), "手順")
+
+    assert "音声を流し始めるまでの時間も、会議開始時の待ち時間に入ります" in steps

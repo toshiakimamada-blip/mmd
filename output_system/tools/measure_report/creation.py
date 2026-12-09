@@ -18,19 +18,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from .constants import (
+    QUESTION_JOB,
+    RESULT_NG,
+    RESULT_OK,
+    RESULT_UNMEASURED,
+    SUMMARY_JOB,
+)
 from .log_reader import JobRecord, MeetingStats
 
 QUESTION_LIMIT_SECONDS: Final = 180.0
 SUMMARY_LENGTH_RATIO: Final = 0.25
 STARTUP_LIMIT_SECONDS: Final = 120.0
-
-QUESTION_JOB: Final = "questions"
-SUMMARY_JOB: Final = "summary"
-
-# 目標への判定。
-RESULT_OK: Final = "目標に届いた"
-RESULT_NG: Final = "目標に届かない"
-RESULT_UNMEASURED: Final = "未測定"
 
 # 作成ジョブの場面。
 SCENE_QUESTION_IN_MEETING: Final = "会議中に押した質問"

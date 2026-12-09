@@ -26,30 +26,31 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Final
 
+from .constants import (
+    DEFAULT_LIMIT_SECONDS,
+    RESULT_NG,
+    RESULT_OK,
+    RESULT_REDO,
+)
 from .log_reader import JobRecord, MeetingStats, SubtitleRecord
 from .sections import (
     KIND_LABELS,
+    KIND_QUESTION,
     STATUS_CUT_AT_END,
     STATUS_NOT_RETURNED,
     STATUS_RETURNED,
     MergedSection,
+    Section,
     extract_sections,
     merge_sections,
     status_of,
 )
 from .values import elapsed_text, percentile
 
-RESULT_OK: Final = "目標に届いた"
-RESULT_NG: Final = "目標に届かない"
-RESULT_REDO: Final = "測り直し"
-
 # 判定の対象にする、会議の開始からの時間（秒）。要件が想定する会議の最長の長さ。
 WINDOW_SECONDS: Final = 2 * 3600.0
 # 打ち切りの基準時刻。会議の終了の何分前か（仮置き）。
 DEFAULT_CUTOFF_MINUTES: Final = 10.0
-# 字幕の遅れの目標（秒）。
-DEFAULT_LIMIT_SECONDS: Final = 10.0
-
 # 会議の終わり方。
 ENDED: Final = "meeting_ended"
 INTERRUPTED: Final = "meeting_interrupted"
@@ -70,8 +71,6 @@ class SectionOutcome:
     # 会議の終了で打ち切った区間の、原因が終わった時点から会議の終了までの時間（秒）。
     # 会議の終了のあとに原因が終わったときは負の値。記録が無ければ None。
     cut_seconds: float | None
-    # 区間の中の字幕の、前の字幕との間隔の最大（秒）。取り込みを止めていた間は数えない。
-    longest_gap_s: float | None
 
 
 @dataclass(frozen=True)
@@ -95,6 +94,10 @@ class DelayJudgement:
     in_section_count: int
     # 2 時間を超えて届いた発話の字幕の件数（遅れを判定しない）。
     after_window_count: int
+    # 日時か遅れが読めず、判定に使えなかった字幕の行の数（1 件でもあれば、測り直し）。
+    unusable_count: int = 0
+    # 手順の抜けの注記。判定は変えない。
+    notes: tuple[str, ...] = ()
 
 
 def stopped_spans(meeting: MeetingStats) -> list[tuple[float, float]]:
@@ -122,34 +125,7 @@ def gap_seconds(previous_s: float, current_s: float, stopped: list[tuple[float, 
     return max(gap, 0.0)
 
 
-def _sent_times(meeting: MeetingStats) -> list[float]:
-    """会議の字幕を画面へ送った日時（昇順）。"""
-    return sorted(
-        subtitle.sent_s
-        for subtitle in meeting.subtitles
-        if subtitle.sent_s is not None and subtitle.delay_ms is not None
-    )
-
-
-def longest_gap(
-    sent: list[float], within: MergedSection | None, meeting: MeetingStats
-) -> float | None:
-    """字幕の間隔の最大（秒）。
-
-    隣り合う 2 つの字幕のうち、あとの字幕が区間（within）の内にあるものだけを見る。
-    区間が None なら、会議全体。間隔が 1 つも無ければ None。
-    """
-    stopped = stopped_spans(meeting)
-    longest: float | None = None
-    for previous, current in zip(sent, sent[1:], strict=False):
-        if within is not None and not within.contains(current):
-            continue
-        gap = gap_seconds(previous, current, stopped)
-        longest = gap if longest is None else max(longest, gap)
-    return longest
-
-
-def _received(subtitle: SubtitleRecord) -> float | None:
+def received_at(subtitle: SubtitleRecord) -> float | None:
     """先頭の音声が届いた日時。ログに無ければ、送った日時から遅れを引いた値。"""
     if subtitle.received_s is not None:
         return subtitle.received_s
@@ -182,8 +158,7 @@ def judge_delay(
         meeting, jobs, limit_s=limit_s, cutoff_s=cutoff, server_starts=server_starts
     )
     merged = merge_sections(raw)
-    sent = _sent_times(meeting)
-    outcomes = tuple(_outcome(group, meeting, sent) for group in merged)
+    outcomes = tuple(_outcome(group, meeting) for group in merged)
     judged, in_section, after_window = _split_subtitles(meeting, merged, window_seconds)
     over = tuple(item for item in judged if (item.delay_ms or 0) > limit_s * 1000)
     delays = [item.delay_ms / 1000 for item in judged if item.delay_ms is not None]
@@ -223,6 +198,27 @@ def judge_delay(
         over_limit=over,
         in_section_count=in_section,
         after_window_count=after_window,
+        unusable_count=meeting.unusable_subtitle_count,
+        notes=_procedure_notes(raw),
+    )
+
+
+def _procedure_notes(raw_sections: Sequence[Section]) -> tuple[str, ...]:
+    """手順の抜けの注記。判定は変えない。
+
+    設計書の手順 3 は、会議中に質問を作るボタンを、打ち切りの基準時刻までに押すことを求める。
+    会議中の質問が、基準時刻以前に 1 件も無いと、会議の終了までに遅れが戻るかを確かめられない。
+    会議中に質問を作るかは、利用者の判断待ちのため、判定は変えず、注記だけを付ける。
+    区間を切り出せない会議（開始か終了の記録が無い）には、付けない。
+    """
+    if not raw_sections:
+        return ()
+    if any(section.kind == KIND_QUESTION and section.must_return for section in raw_sections):
+        return ()
+    return (
+        "手順の抜け（会議中の質問が無い）: 打ち切りの基準時刻以前に受け付けた、"
+        "会議中の質問の作成が、"
+        "1 件もありません。会議中に質問を作るかは、利用者の判断待ちのため、判定は変えていません",
     )
 
 
@@ -234,6 +230,12 @@ def _redo_reasons(meeting: MeetingStats) -> list[str]:
     reasons: list[str] = []
     if meeting.started_s is None:
         reasons.append("会議の開始の記録がありません（ログが途中から始まっている可能性があります）")
+    if meeting.unusable_subtitle_count:
+        reasons.append(
+            f"日時が読めない字幕の行が {meeting.unusable_subtitle_count} 件あります。"
+            "画面へ送った日時か遅れの値が読めない行は、区間の内外と遅れを決められず、"
+            "判定に使えません（遅れが大きい字幕が含まれている可能性があります）"
+        )
     if meeting.outcome == INTERRUPTED:
         reasons.append(
             "会議が中断で終わりました。中断で終わった会議は、字幕の遅れの判定に使いません"
@@ -272,7 +274,7 @@ def _split_subtitles(
     in_section = 0
     after_window = 0
     for subtitle in meeting.subtitles:
-        received = _received(subtitle)
+        received = received_at(subtitle)
         if subtitle.sent_s is None or received is None:
             continue
         if received > limit:
@@ -284,7 +286,7 @@ def _split_subtitles(
     return judged, in_section, after_window
 
 
-def _outcome(group: MergedSection, meeting: MeetingStats, sent: list[float]) -> SectionOutcome:
+def _outcome(group: MergedSection, meeting: MeetingStats) -> SectionOutcome:
     """まとめた区間 1 つの、最大の遅れと、戻るまでの時間。"""
     status = status_of(group.returned, group.must_return)
     inside = [
@@ -308,5 +310,4 @@ def _outcome(group: MergedSection, meeting: MeetingStats, sent: list[float]) -> 
         max_delay_s=max(inside) if inside else None,
         return_seconds=return_seconds,
         cut_seconds=cut_seconds,
-        longest_gap_s=longest_gap(sent, group, meeting),
     )
