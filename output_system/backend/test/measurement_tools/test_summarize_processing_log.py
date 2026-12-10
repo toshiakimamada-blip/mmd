@@ -322,17 +322,19 @@ class TestRender:
     def test_should_state_that_the_interval_rule_is_not_applied(self):
         """
         【テスト対象】render（区間の規則を適用していない旨）
-        【テスト内容】サンプルのログから表を作る
-        【期待結果】先頭に、区間の規則を適用していないこと、作成時間を集計していないこと、
-                    目標の判定には使えないことが書かれていること
+        【テスト内容】サンプルのログから、区間を切らない表だけを作る
+        【期待結果】先頭に、区間を切らない参考の集計であること、区間の規則を適用していないこと、
+                    目標の判定には使えないこと、判定は報告書の「字幕の遅れ」の節にあることが
+                    書かれていること
         """
         text = tool.render(tool.read_logs(sample_lines()))
 
         head = text.split("##", 1)[0]
+        assert "参考の集計" in head
         assert "区間の規則" in head
         assert "適用していません" in head
-        assert "作成ジョブの作成時間も集計していません" in head
         assert "目標を満たしたかの判定には使えません" in head
+        assert "「字幕の遅れ」の節" in head
 
     def test_should_show_the_delay_statistics_of_each_meeting(self):
         """
@@ -442,7 +444,8 @@ class TestMain:
 
         assert code == 0
         out = capsys.readouterr().out
-        assert "# 処理ログの集計" in out
+        assert "# 実際に使う状態での性能の測定結果" in out
+        assert "## 会議ごとの字幕の遅れ" in out
         assert MEETING_A in out and MEETING_B in out
 
     def test_should_read_standard_input_when_no_file_is_given(self, monkeypatch, capsys):
@@ -489,7 +492,7 @@ class TestMain:
         captured = capsys.readouterr()
         assert code == 1
         assert "会議の記録が見つかりませんでした" in captured.err
-        assert "区間の規則" in captured.out
+        assert "会議の記録が見つかりませんでした" in captured.out
 
     def test_should_read_a_file_with_invalid_utf8_bytes(self, tmp_path, capsys):
         """

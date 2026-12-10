@@ -3,6 +3,7 @@
 import ipaddress
 import logging
 import socket
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,13 @@ pytest_plugins = ["distribution_server", "tiny_translation_model"]
 # アプリに同梱する設定ファイルの置き場（output_system/config）。
 # このファイルは backend/test/ にあるため、2 つ上が output_system/。
 REPO_CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
+
+# 測定の道具（output_system/tools）は、アプリのパッケージの外にある。集計コマンドと、
+# 報告書を作る部品（tools/measure_report）のテストが取り込めるよう、モジュールを探す場所の
+# 末尾へ足す。末尾に足すのは、標準ライブラリやテストの部品を、同じ名前のファイルで隠さないため。
+TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.append(str(TOOLS_DIR))
 
 # テストで使う、アプリのコンテナ名(MMD_APP_HOSTNAME の代わり)。接続制限が宛先として通す。
 APP_HOSTNAME = "test-container"
