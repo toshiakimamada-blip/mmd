@@ -13,7 +13,7 @@
 | 1 | [check-usability.md](check-usability.md) | 説明書を読まずに、会議の開始から要約の表示まで、自分で操作できること。**ほかの手順書を読む前に、先に行います**（手順を覚えると、説明書なしの確認になりません） | 約 40 分 |
 | 2 | [check-real-audio.md](check-real-audio.md) | Windows の Edge で、動画・Teams や Zoom の会議・マイクの音声が字幕になること | 約 40 分 |
 | 3 | [check-autostart.md](check-autostart.md) | PC を再起動したあと、何も操作しなくても、アプリが立ち上がること。立ち上がらないときの案内もある | 約 15 分 |
-| 参考 | [measure-early.md](measure-early.md) | 字幕の遅れ・最初の字幕までの時間・メモリを、自分の PC で先に測ること（参考の測定） | 約 30 分 |
+| 4 | [measure-real-use.md](measure-real-use.md) | 会議アプリと一緒にアプリを 2 時間使い、字幕の遅れ・質問と要約の作成時間・メモリが目標に届くかを測ること（完成の判断の 3 つの条件の 1 つ） | 約 3 時間 |
 
 結果は、手順書に書き込みません。開発を担う AI に、チャットで、項目の番号と結果を伝えます。AI が、[check-results.md](check-results.md) に記録します。
 
