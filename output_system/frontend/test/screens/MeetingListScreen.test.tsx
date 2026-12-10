@@ -43,13 +43,15 @@ describe('MeetingListScreen: the entrance and the guidance', () => {
   /**
    * 【テスト対象】使い方の流れの案内（F-14）
    * 【テスト内容】会議が 1 件もない一覧と、会議がある一覧を開く
-   * 【期待結果】どちらでも、使い方の流れ（3 つの手順）が常に表示される
+   * 【期待結果】どちらでも、使い方の流れ（4 つの手順）が常に表示される。最後の手順は、会議の記録で質問を作ること
    */
   it('should always show the usage flow', async () => {
     openList();
     const flow = await screen.findByRole('region', { name: '使い方の流れ' });
-    expect(within(flow).getAllByRole('listitem')).toHaveLength(3);
+    const steps = within(flow).getAllByRole('listitem');
+    expect(steps).toHaveLength(4);
     expect(within(flow).getByText(/新しい会議を始める/)).toBeInTheDocument();
+    expect(steps[3]).toHaveTextContent('「質問を作る」');
   });
 
   /**

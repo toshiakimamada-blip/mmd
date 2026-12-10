@@ -7,6 +7,7 @@ import {
   fetchLiveStatus,
   fetchMeetingRecord,
   fetchSubtitles,
+  requestQuestionSet,
   requestSummary,
 } from '../../src/api/meetingsApi';
 
@@ -216,6 +217,46 @@ describe('requestSummary', () => {
 
     expect(failure).toBeInstanceOf(ApiError);
     expect((failure as ApiError).body.code).toBe('SUMMARY_NO_CONTENT');
+  });
+});
+
+describe('requestQuestionSet', () => {
+  /**
+   * 【テスト対象】requestQuestionSet
+   * 【テスト内容】質問を作る依頼を送る。会議番号に、URL の区切りの記号を含める
+   * 【期待結果】POST /api/meetings/{会議番号}/question-sets を呼ぶ（会議番号は 1 つの区間として符号化する）。
+   *            受け付けたら（202）、何も返さず終わる
+   */
+  it('should post the request to the question set route of the meeting', async () => {
+    const job = {
+      job_id: 'j1',
+      job_type: 'questions',
+      status: 'queued',
+      done_blocks: null,
+      total_blocks: null,
+      wait_reason: null,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ job }, 202));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(requestQuestionSet('a/b?c')).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/meetings/a%2Fb%3Fc/question-sets', { method: 'POST' });
+  });
+
+  /**
+   * 【テスト対象】requestQuestionSet（受け付けられない）
+   * 【テスト内容】字幕が 0 件の会議（QUESTION_NO_CONTENT、409）
+   * 【期待結果】ApiError になり、エラーコードを持つ
+   */
+  it('should throw an ApiError when the request is refused', async () => {
+    const body = { category: 'business_error', code: 'QUESTION_NO_CONTENT', message: 'm', action: 'a' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(body, 409)));
+
+    const failure = await requestQuestionSet('abc123').catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ApiError);
+    expect((failure as ApiError).body.code).toBe('QUESTION_NO_CONTENT');
   });
 });
 
