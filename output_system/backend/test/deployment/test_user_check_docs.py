@@ -612,16 +612,19 @@ def test_should_keep_the_ai_part_out_of_the_users_part_of_the_measure_doc():
         assert word not in users, word
 
 
-def test_should_tell_the_user_to_use_the_measure_doc_after_the_question_button_is_added():
+def test_should_tell_the_user_where_to_make_questions_after_the_meeting():
     """
     【テスト対象】measure-real-use.md の利用者向けの冒頭（結論と、かかる時間）
-    【テスト内容】質問を作るボタンが画面に加わってから使う旨が、冒頭にあるかを見る
-    【期待結果】「質問を作るボタンが画面に加わってから使います」と書かれている
-                （画面にボタンが無いまま、利用者が手順書を始めないように）
+    【テスト内容】会議のあとの質問を作る場所と、会議中の質問の扱いが、冒頭にあるかを見る
+    【期待結果】会議のあとの質問は「会議の記録」の画面の「質問を作る」で作ると書かれ、
+                会議中の質問は判断が出るまで行わないと書かれている。ボタンがまだ無いとは書かれない
+                （「会議の記録」の画面には、ボタンがあるため）
     """
     section = section_of(read_doc("measure-real-use.md"), "結論と、かかる時間")
 
-    assert "質問を作るボタンが画面に加わってから使います" in section
+    assert "「会議の記録」の画面の「質問を作る」で作ります" in section
+    assert "判断が出るまで、行いません" in section
+    assert "加わってから使います" not in section
 
 
 def test_should_keep_the_in_meeting_questions_until_the_decision_is_made():
