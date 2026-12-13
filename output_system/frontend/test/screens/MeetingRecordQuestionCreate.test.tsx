@@ -361,6 +361,50 @@ describe('QuestionRegion: when making questions fails', () => {
   });
 
   /**
+   * 【テスト対象】失敗の表示を消さない通知
+   * 【テスト内容】失敗の表示が出ているときに、別の会議の質問の作成ジョブが待機中になった通知と、
+   *            この会議の要約の作成ジョブが作成中になった通知が届く
+   * 【期待結果】どちらでも、失敗の表示は残る（この会議の質問のやり直しではないため）
+   */
+  it.each([
+    ['questions of another meeting', { meeting_id: 'other', ...wireQuestionJob({ status: 'queued' }) }],
+    ['the summary of this meeting', { meeting_id: 'abc123', ...wireJob({ job_type: 'summary', status: 'running' }) }],
+  ])('should keep the failure when a job of %s starts', async (_what, job) => {
+    const region = await openAndConnect(wireRecord());
+    receive(errorNotice('QUESTION_GENERATION_FAILED'));
+    await within(region).findByRole('alert');
+
+    receive({ type: 'job.status_changed', ...job });
+
+    // 通知のあとの読み直し（この会議の通知のとき）が済むのを待つ
+    await act(async () => Promise.resolve());
+    await waitFor(() => expect(answers.recordRequests).toBe(job.meeting_id === 'abc123' ? 1 : 0));
+    expect(within(region).getByRole('alert')).toHaveTextContent('QUESTION_GENERATION_FAILED');
+  });
+
+  /**
+   * 【テスト対象】作成ジョブが残っている間の失敗の通知
+   * 【テスト内容】画面の記録が、まだ作成中の質問の作成ジョブを持つ間に、失敗の通知が届く。
+   *            そのあと、ジョブが失敗になった通知で記録を読み直す（ジョブは無くなる）
+   * 【期待結果】記録がジョブを持つ間は、失敗を出さず、作成状況を出す。読み直しが済むと、失敗を出す
+   */
+  it('should hold back the failure while the record still has the questions job', async () => {
+    const region = await openAndConnect(wireRecord({ jobs: [wireQuestionJob({ status: 'running' })] }));
+
+    receive(errorNotice('QUESTION_WORKER_STOPPED'));
+    await act(async () => Promise.resolve());
+
+    expect(within(region).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(region).getByText('作成中')).toBeInTheDocument();
+
+    answers.record = () => Promise.resolve(jsonResponse(wireRecord()));
+    receive(questionJobNotice('failed'));
+
+    expect(await within(region).findByRole('alert')).toHaveTextContent('QUESTION_WORKER_STOPPED');
+    expect(within(region).queryByText('作成中')).not.toBeInTheDocument();
+  });
+
+  /**
    * 【テスト対象】一覧に無い、質問のエラーコード
    * 【期待結果】システムエラーの汎用の文言と、エラーコードを、質問の領域の中に出す
    */

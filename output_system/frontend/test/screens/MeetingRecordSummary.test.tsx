@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -318,5 +318,37 @@ describe('SummaryRegion: requesting a summary', () => {
     expect(alert).toHaveTextContent('MEETING_INVALID_TRANSITION');
     await waitFor(() => expect(button).toBeEnabled());
     expect(answers.recordRequests).toBe(2);
+  });
+
+  /**
+   * 【テスト対象】応答を待つ間に、画面を離れたとき
+   * 【テスト内容】「要約を作る」を押し、応答が返る前に「一覧へ戻る」で「会議の一覧」へ移る。そのあとで、依頼が断られる
+   * 【期待結果】移った先の画面のお知らせ帯に、断られたお知らせを出さない（離れた画面の出来事を、ほかの画面へ持ち込まない）
+   */
+  it('should not post the refusal on the next screen after leaving', async () => {
+    answers.record = () =>
+      Promise.resolve(jsonResponse(wireRecord({ meeting: { status: 'interrupted' } })));
+    let refuse: () => void = () => undefined;
+    answers.summaryRequest = () =>
+      new Promise<Response>((resolve) => {
+        refuse = () =>
+          resolve(
+            jsonResponse(
+              { category: 'business_error', code: 'MEETING_INVALID_TRANSITION', message: 'm', action: 'a' },
+              409,
+            ),
+          );
+      });
+    const user = userEvent.setup();
+    openRecord();
+    await user.click(await screen.findByRole('button', { name: '要約を作る' }));
+    expect(answers.summaryRequests).toBe(1);
+
+    await user.click(screen.getByRole('link', { name: '一覧へ戻る' }));
+    await screen.findByRole('heading', { level: 2, name: '会議の一覧' });
+    await act(async () => refuse());
+    await act(async () => Promise.resolve());
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
