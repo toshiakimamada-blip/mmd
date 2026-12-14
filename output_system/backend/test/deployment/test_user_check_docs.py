@@ -585,18 +585,20 @@ def test_should_name_all_four_times_to_press_the_question_button():
     assert [row.count("「会議の記録」の画面") for row in rows] == [0, 0, 1, 1]
 
 
-def test_should_warn_the_ai_that_the_question_button_may_not_exist_yet():
+def test_should_tell_the_ai_to_check_the_question_button_on_the_record_screen():
     """
     【テスト対象】measure-real-use.md の「開発を担う AI へ」の節
-    【テスト内容】質問を作るボタンが画面にあるかを、測定の前に確かめる旨が書かれているかを見る
-    【期待結果】書かれている。ボタンが画面に無いままでは、利用者が手順を行えないため
-                （ボタンが画面に加わったら、この検査は直す）
+    【テスト内容】測定の前に確かめるボタンの場所と、「会議中」の画面の扱いが書かれているかを見る
+    【期待結果】「会議の記録」の画面に「質問を作る」があることを確かめる旨と、「会議中」の画面には
+                まだボタンが無く、判断が出るまで会議中の質問を飛ばす旨が書かれている。
+                どちらの画面にもボタンが無いという古い書き方（暫定版）は残らない
     """
     section = section_of(read_doc("measure-real-use.md"), "開発を担う AI へ")
 
-    assert "質問を作るボタン" in section
-    assert "確かめます" in section
-    assert "暫定版" in section
+    assert "「会議の記録」の画面に「質問を作る」があることを確かめます" in section
+    assert "「会議中」の画面には、まだ質問を作るボタンがありません" in section
+    assert "判断が出るまで、手順 11 は飛ばします" in section
+    assert "暫定版" not in section
 
 
 def test_should_keep_the_ai_part_out_of_the_users_part_of_the_measure_doc():
@@ -612,16 +614,19 @@ def test_should_keep_the_ai_part_out_of_the_users_part_of_the_measure_doc():
         assert word not in users, word
 
 
-def test_should_tell_the_user_to_use_the_measure_doc_after_the_question_button_is_added():
+def test_should_tell_the_user_where_to_make_questions_after_the_meeting():
     """
     【テスト対象】measure-real-use.md の利用者向けの冒頭（結論と、かかる時間）
-    【テスト内容】質問を作るボタンが画面に加わってから使う旨が、冒頭にあるかを見る
-    【期待結果】「質問を作るボタンが画面に加わってから使います」と書かれている
-                （画面にボタンが無いまま、利用者が手順書を始めないように）
+    【テスト内容】会議のあとの質問を作る場所と、会議中の質問の扱いが、冒頭にあるかを見る
+    【期待結果】会議のあとの質問は「会議の記録」の画面の「質問を作る」で作ると書かれ、
+                会議中の質問は判断が出るまで行わないと書かれている。ボタンがまだ無いとは書かれない
+                （「会議の記録」の画面には、ボタンがあるため）
     """
     section = section_of(read_doc("measure-real-use.md"), "結論と、かかる時間")
 
-    assert "質問を作るボタンが画面に加わってから使います" in section
+    assert "「会議の記録」の画面の「質問を作る」で作ります" in section
+    assert "判断が出るまで、行いません" in section
+    assert "加わってから使います" not in section
 
 
 def test_should_keep_the_in_meeting_questions_until_the_decision_is_made():

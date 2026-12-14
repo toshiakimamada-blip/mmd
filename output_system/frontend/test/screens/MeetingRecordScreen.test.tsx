@@ -79,18 +79,19 @@ describe('MeetingRecordScreen: header', () => {
   });
 
   /**
-   * 【テスト対象】まだ置かない操作
+   * 【テスト対象】画面に置く操作
    * 【テスト内容】会議の記録を開く
-   * 【期待結果】質問を作るボタンは置かない（後続の作業で足す。押せない見た目で残す規則は、足すときに適用する）。
-   *            記録の削除は置く（記録の削除の作業で足した。確かめるのは MeetingRecordDelete.test.tsx）。
-   *            取り出すボタンは置く（記録の取り出しの作業で足した。確かめるのは MeetingRecordExport.test.tsx）。
-   *            要約と字幕のコピーのボタンは置く（記録のコピーの作業で足した。確かめるのは MeetingRecordCopy.test.tsx）
+   * 【期待結果】質問を作るボタンを、質問の領域に置く（確かめるのは MeetingRecordQuestionCreate.test.tsx）。
+   *            記録の削除を置く（確かめるのは MeetingRecordDelete.test.tsx）。
+   *            取り出すボタンを置く（確かめるのは MeetingRecordExport.test.tsx）。
+   *            要約と字幕のコピーのボタンを置く（確かめるのは MeetingRecordCopy.test.tsx）
    */
-  it('should not offer creating questions yet', async () => {
+  it('should offer the operations of the record', async () => {
     openRecord();
     await screen.findByRole('heading', { name: '週次の定例' });
 
-    expect(screen.queryByRole('button', { name: /質問を作る/ })).not.toBeInTheDocument();
+    const questions = screen.getByRole('region', { name: '質問' });
+    expect(within(questions).getByRole('button', { name: '質問を作る' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '取り出す' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '記録を削除する' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '字幕をコピーする' })).toBeInTheDocument();

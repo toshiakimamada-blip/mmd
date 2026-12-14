@@ -37,19 +37,19 @@ async function openWith(record: Record<string, unknown>): Promise<void> {
 /**
  * 【モジュール】src/screens/record/QuestionRegion・SubtitleRegion
  * 質問の領域（空の状態・まとまり・作成状況）と、字幕の領域を、画面を通して確かめる。
- * 質問を作るボタンは、暫定版では置かない。
+ * 質問を作るボタンの依頼・作成状況・失敗の表示は、MeetingRecordQuestionCreate.test.tsx が確かめる。
  */
 describe('QuestionRegion', () => {
   /**
    * 【テスト対象】質問のまとまりが無いとき（空の状態）
-   * 【期待結果】質問がまだ無いことを表示する。質問を作るボタンは置かない
+   * 【期待結果】質問がまだ無いことを表示する。領域のボタンは「質問を作る」だけ（コピーのボタンは、まとまりごとに置く）
    */
-  it('should say that there are no questions yet and offer no button', async () => {
+  it('should say that there are no questions yet and offer only the button to make them', async () => {
     await openWith(wireRecord());
 
     const region = screen.getByRole('region', { name: '質問' });
     expect(within(region).getByText('質問はまだありません。')).toBeInTheDocument();
-    expect(within(region).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(region).getAllByRole('button').map((button) => button.textContent)).toEqual(['質問を作る']);
   });
 
   /**
