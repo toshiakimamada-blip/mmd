@@ -11,7 +11,7 @@
 | 領域 | 中身 | 部品 |
 |---|---|---|
 | 「新しい会議を始める」 | 「会議の準備」（S-02）へ移るリンク | `screens/MeetingListScreen.tsx` |
-| 使い方の流れ | 3 つの手順。会議の件数に関わらず、常に表示する | `screens/list/UsageFlow.tsx`、文言は `meetings/guidanceTexts.ts` |
+| 使い方の流れ | 4 つの手順。会議の件数に関わらず、常に表示する | `screens/list/UsageFlow.tsx`、文言は `meetings/guidanceTexts.ts` |
 | 会議の行 | タイトル、開始日時（分まで）、会議の長さ（秒まで。通訳中は出さない）、状態（区分の表示名）、「開く」、「削除」 | `screens/list/MeetingRow.tsx` |
 | 会議が 0 件のとき | 行の代わりに、記録がまだ無いことと、新しい会議の始め方を案内する | `screens/list/MeetingListBody.tsx` |
 

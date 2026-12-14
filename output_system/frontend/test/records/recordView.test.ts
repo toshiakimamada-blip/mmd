@@ -182,6 +182,18 @@ describe('decideRecordView: common rules', () => {
   });
 
   /**
+   * 【テスト対象】decideRecordView（字幕がちょうど 1 件の境目）
+   * 【テスト内容】字幕が 1 件だけの、通訳中・中断・完了・要約失敗の会議
+   * 【期待結果】質問を作るボタンは押せる（条件は「字幕が 1 件以上」）
+   */
+  it.each(['interpreting', 'interrupted', 'completed', 'summary_failed'] as const)(
+    'should allow creating questions for a %s meeting with exactly one subtitle',
+    (status) => {
+      expect(decideRecordView(input(status, { subtitleCount: 1 })).questionCreatable).toBe(true);
+    },
+  );
+
+  /**
    * 【テスト対象】decideRecordView（質問のジョブが待機中か作成中の間）
    * 【期待結果】質問を作るボタンは押せない。要約のジョブは、質問のボタンに影響しない
    */

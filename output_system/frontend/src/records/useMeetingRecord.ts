@@ -43,7 +43,9 @@ export interface UseMeetingRecord {
  *   - 進み具合の通知: 作成ジョブの処理したブロックの数だけを差し替える。ブロックごとに届くため、読み直さない。
  *     記録が知らない作成ジョブの通知なら、読み直す
  *   - 通知の接続がつながったとき（つなぎ直しを含む）: 記録を読み直す（切れていた間の通知の分を埋める）
- * - 読み込みを重ねたときは、最後に送った読み込みの結果だけを使う（古い応答で、新しい内容を上書きしない）
+ * - 読み込みを重ねたときは、最後に送った読み込みの結果だけを使う（古い応答で、新しい内容を上書きしない）。
+ *   古い読み込みの Promise は、最後の読み込みの結果が画面に入るまで待ってから終わる（読み直しを待ってから
+ *   ボタンを押せる状態へ戻す呼び出し側が、通知による読み直しに追い越されても、古い表示のまま戻さないため）
  * - 画面から離れたあとに届いた応答では、何もしない
  *
  * @param meetingId 会議番号
@@ -56,6 +58,8 @@ export function useMeetingRecord(meetingId: string): UseMeetingRecord {
   const mounted = useRef(false);
   // 最後に送った読み込みの番号。これと違う番号の応答は、古いため捨てる。
   const latest = useRef(0);
+  // 最後に送った読み込みが終わる Promise。追い越された読み込みは、これを待ってから終わる。
+  const latestLoad = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     mounted.current = true;
@@ -72,7 +76,7 @@ export function useMeetingRecord(meetingId: string): UseMeetingRecord {
   const reload = useCallback((): Promise<void> => {
     latest.current += 1;
     const sequence = latest.current;
-    return fetchMeetingRecord(meetingId).then(
+    const load = fetchMeetingRecord(meetingId).then(
       (record) => {
         if (mounted.current && sequence === latest.current) {
           setLoadState({ phase: 'ready', record });
@@ -95,7 +99,9 @@ export function useMeetingRecord(meetingId: string): UseMeetingRecord {
         // すでに表示している内容は、そのまま残す。最初の読み込みの失敗だけを、画面に伝える。
         setLoadState((current) => (current.phase === 'ready' ? current : { phase: 'failed' }));
       },
-    );
+    ).then(() => (sequence === latest.current ? undefined : latestLoad.current));
+    latestLoad.current = load;
+    return load;
   }, [meetingId, post, clear, navigate]);
 
   // 開いた時点の読み込み。
