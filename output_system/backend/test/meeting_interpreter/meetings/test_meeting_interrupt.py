@@ -122,16 +122,18 @@ class TestInterruptOnDisconnect:
                 time.sleep(0.3)
 
                 disconnected_at = datetime.now(UTC)
+                # かかった時間は、単調増加時計で測る。壁時計は、環境（WSL2 など）によって、
+                # 途中で進み方が変わったり、ずれを直されたりする。
+                disconnected_monotonic = time.monotonic()
                 audio.close()
                 meeting = wait_for_status(settings, meeting_id, "interrupted")
-                finished_at = datetime.now(UTC)
+                finished_monotonic = time.monotonic()
             finally:
                 handle.close_all()
 
         ended_at = datetime.fromtimestamp(meeting["ended_at"] / 1000, UTC)
-        assert (
-            finished_at - disconnected_at
-        ).total_seconds() >= 1.5  # 字幕を作るのに時間がかかった
+        # 字幕を作るのに時間がかかった
+        assert finished_monotonic - disconnected_monotonic >= 1.5
         assert abs((ended_at - disconnected_at).total_seconds()) < 1.0
         assert [row["sequence"] for row in read_subtitles(settings, meeting_id)] == [1]
 
