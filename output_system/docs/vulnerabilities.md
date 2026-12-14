@@ -170,36 +170,36 @@
 | 部品 | 版 | 識別子 | 内容 | 直せる版 | 対応 |
 |---|---|---|---|---|---|
 | diskcache | 5.6.3 | PYSEC-2026-2447, CVE-2025-69872, GHSA-w8v5-vhqr-4h9v | DiskCache (python-diskcache) through 5.6.3 uses Python pickle for serialization by defaul… | なし | **使い続ける。** 2026-11-30 の記録の diskcache の行と同じ理由。2026-12-11 に、次の 2 つを確かめ直した。(a) PyPI の最新版は 5.6.3 のまま（修正版なし）。(b) アプリのコード（`backend/src`）に `set_cache`・`LlamaDiskCache`・`diskcache` が無い。見直す時機: diskcache の修正版が出たとき（更新のたびの確認で見る）。 |
-| filelock | 4.2.2 | CVE-2026-144333, GHSA-f65c-c2qh-wf3m | Impact If another local account can write to a StrictSoftFileLock claims directory, a c… | 4.3.0 | **まだ更新していない。** (1) 何の脆弱性か: この行から下の filelock の 30 件は、ロックの排他が崩れる・無関係のファイルやフォルダーを消す・ロックの取得が遅れる、などの指摘。多くは、別のローカルのアカウントがロックのファイルやフォルダーを書き換えられる・読めることが条件で、Windows だけの指摘も含む。(2) アプリでの使い方: アプリのコード（`backend/src`）は filelock を直接使わない。huggingface-hub（faster-whisper が取り込む。通訳の環境）と torch（翻訳モデルの変換の環境）が取り込む。(3) 出荷物への影響: まだ評価していない。(4) 直せる版: 4.3.0（2026-11-22 公開）と 4.3.2（2026-11-27 公開）は、この確認の時点で公開から 7 日以上たっている。この確認では Python の部品を変えていない。更新には、ロックファイルの更新・イメージの作り直し・ライセンスの一覧の作り直しが要るため、別の変更で行う。 |
-| filelock | 4.2.2 | CVE-2026-144334, GHSA-fmp2-7mgr-gp5h | Impact On Windows, a local account allowed to create drive-root directories can influence… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144335, GHSA-cx2x-xp53-fq3w | Impact On POSIX, an AsyncReadWriteLock constructor failure could prevent a forked child… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144336, GHSA-qg3h-xpfc-449f | Impact If another local account can create or modify a SQLite lock database, loading its… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144338, GHSA-5qxg-3g64-7g62 | Impact On POSIX, another account with write access to the parent directory of a SQLite lo… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144339, GHSA-57mc-wxv7-332q | Impact On Windows, a local account with read access to a native lock file can delay a non… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144340, GHSA-c7vg-7rqj-fjhq | Impact Concurrent AsyncSoftReadWriteLock waits could occupy every worker in the default… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144342, GHSA-jcqr-c9r9-vgjh | Impact On Windows, a local account with read access to a shared strict-lock claims direct… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144349, GHSA-jcf5-mpj4-xfg8 | Impact On POSIX, ReadWriteLock can remove empty directories from an unrelated directory… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144350, GHSA-gvhc-qmqx-22pq | Impact On POSIX filesystems with atomic name exchange, SoftFileLock can misidentify an… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144351, GHSA-69rv-9gxw-r2jh | Impact During stale-marker recovery, SoftFileLock can admit two holders if another acco… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144352, GHSA-v72p-9mx4-gh3c | Impact Two ReadWriteLock callers can both acquire a write lock if the shared SQLite dat… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144353, GHSA-hjx8-83j4-9x3q | Impact A ReadWriteLock database can retain an untrusted SQLite journal after its direct… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144381, GHSA-gqj6-5294-r46r | Impact In a group-writable directory without the sticky bit, StrictSoftFileLock can mis… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144382, GHSA-7mx6-8qvh-pvc4 | Impact A Linux user namespace can report the same overflow UID for unrelated host account… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144383, GHSA-8gxc-gmm5-cjc4 | Impact An async lock can lose mutual exclusion after executor submission raises during re… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144384, GHSA-h4mc-mqxc-5vrm | Impact On Linux, a soft lock can mistake a live holder for a stale one when the locking p… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144385, GHSA-vggp-mrgc-7g8j | Impact Two ReadWriteLock callers can both enter write critical sections if another acco… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144386, GHSA-x3f4-g3q6-f985 | Impact A SoftReadWriteLock heartbeat can overwrite the beginning of an unrelated file w… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144387, GHSA-j77v-qg7h-37qr | Impact An account with write access to a SoftReadWriteLock generation directory can kee… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144388, GHSA-8f2v-28m2-26xx | Impact On Unix, temporary-directory exhaustion during filelock import can disable a safeg… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144389, GHSA-6hxh-7x44-pwfg | Impact On Windows, a local account with read access to a stale soft-lock marker can delay… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144391, GHSA-q5j8-xrw5-8mhf | Impact On POSIX, a new StrictSoftFileLock sentinel can inherit group or other write per… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144392, GHSA-f37p-fqrx-f498 | Impact On Windows, a local account with read access to an idle StrictSoftFileLock senti… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144393, GHSA-jw9g-h6rh-jp8v | Impact On POSIX, SoftReadWriteLock can accept a protocol directory whose owner it trust… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144394, GHSA-fff3-xpx8-wvvv | Impact On Linux, two processes can both hold a SoftReadWriteLock write lock after its p… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144395, GHSA-22wc-j8c9-7gxg | Impact On POSIX, another account with rename access in a shared, non-sticky lock director… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144403, GHSA-6w8w-m5rc-xhvp | Impact On POSIX, a StrictSoftFileLock holder and a soft-lock client using the same path… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144404, GHSA-qhq2-c99f-cqjv | Impact On Windows, a process with read access to strict-lock claims can cause StrictSoft… | 4.3.0 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
-| filelock | 4.2.2 | CVE-2026-144405, GHSA-386w-3w6q-9c53 | Summary On Unix, FileLock locks a regular file that already exists at the lock path, in… | 4.2.12 | **まだ更新していない。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144333, GHSA-f65c-c2qh-wf3m | Impact If another local account can write to a StrictSoftFileLock claims directory, a c… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 4.3.2（2026-11-27 公開。`check_release_age.py` で、ロックした 2026-12-14 の時点で公開から 16 日と確かめた）。この行から下の 30 件の直せる版（4.3.0、最後の行は 4.2.12）より新しい。(1) 何の脆弱性か: この行から下の filelock の 30 件は、ロックの排他が崩れる・無関係のファイルやフォルダーを消す・ロックの取得が遅れる、などの指摘。多くは、別のローカルのアカウントがロックのファイルやフォルダーを書き換えられる・読めることが条件で、Windows だけの指摘も含む。(2) アプリでの使い方: アプリのコード（`backend/src`）は filelock を直接使わない。huggingface-hub（faster-whisper が取り込む。通訳の環境）と torch（翻訳モデルの変換の環境）が取り込む。(3) 更新後の確認: ロックファイルの差分は filelock だけで、ほかの部品の版は変わらない。作り直したイメージの 2 つの環境に 4.3.2 が入り、次の記録（filelock の更新の後）で、filelock の指摘が消えた。 |
+| filelock | 4.2.2 | CVE-2026-144334, GHSA-fmp2-7mgr-gp5h | Impact On Windows, a local account allowed to create drive-root directories can influence… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144335, GHSA-cx2x-xp53-fq3w | Impact On POSIX, an AsyncReadWriteLock constructor failure could prevent a forked child… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144336, GHSA-qg3h-xpfc-449f | Impact If another local account can create or modify a SQLite lock database, loading its… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144338, GHSA-5qxg-3g64-7g62 | Impact On POSIX, another account with write access to the parent directory of a SQLite lo… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144339, GHSA-57mc-wxv7-332q | Impact On Windows, a local account with read access to a native lock file can delay a non… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144340, GHSA-c7vg-7rqj-fjhq | Impact Concurrent AsyncSoftReadWriteLock waits could occupy every worker in the default… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144342, GHSA-jcqr-c9r9-vgjh | Impact On Windows, a local account with read access to a shared strict-lock claims direct… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144349, GHSA-jcf5-mpj4-xfg8 | Impact On POSIX, ReadWriteLock can remove empty directories from an unrelated directory… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144350, GHSA-gvhc-qmqx-22pq | Impact On POSIX filesystems with atomic name exchange, SoftFileLock can misidentify an… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144351, GHSA-69rv-9gxw-r2jh | Impact During stale-marker recovery, SoftFileLock can admit two holders if another acco… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144352, GHSA-v72p-9mx4-gh3c | Impact Two ReadWriteLock callers can both acquire a write lock if the shared SQLite dat… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144353, GHSA-hjx8-83j4-9x3q | Impact A ReadWriteLock database can retain an untrusted SQLite journal after its direct… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144381, GHSA-gqj6-5294-r46r | Impact In a group-writable directory without the sticky bit, StrictSoftFileLock can mis… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144382, GHSA-7mx6-8qvh-pvc4 | Impact A Linux user namespace can report the same overflow UID for unrelated host account… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144383, GHSA-8gxc-gmm5-cjc4 | Impact An async lock can lose mutual exclusion after executor submission raises during re… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144384, GHSA-h4mc-mqxc-5vrm | Impact On Linux, a soft lock can mistake a live holder for a stale one when the locking p… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144385, GHSA-vggp-mrgc-7g8j | Impact Two ReadWriteLock callers can both enter write critical sections if another acco… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144386, GHSA-x3f4-g3q6-f985 | Impact A SoftReadWriteLock heartbeat can overwrite the beginning of an unrelated file w… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144387, GHSA-j77v-qg7h-37qr | Impact An account with write access to a SoftReadWriteLock generation directory can kee… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144388, GHSA-8f2v-28m2-26xx | Impact On Unix, temporary-directory exhaustion during filelock import can disable a safeg… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144389, GHSA-6hxh-7x44-pwfg | Impact On Windows, a local account with read access to a stale soft-lock marker can delay… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144391, GHSA-q5j8-xrw5-8mhf | Impact On POSIX, a new StrictSoftFileLock sentinel can inherit group or other write per… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144392, GHSA-f37p-fqrx-f498 | Impact On Windows, a local account with read access to an idle StrictSoftFileLock senti… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144393, GHSA-jw9g-h6rh-jp8v | Impact On POSIX, SoftReadWriteLock can accept a protocol directory whose owner it trust… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144394, GHSA-fff3-xpx8-wvvv | Impact On Linux, two processes can both hold a SoftReadWriteLock write lock after its p… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144395, GHSA-22wc-j8c9-7gxg | Impact On POSIX, another account with rename access in a shared, non-sticky lock director… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144403, GHSA-6w8w-m5rc-xhvp | Impact On POSIX, a StrictSoftFileLock holder and a soft-lock client using the same path… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144404, GHSA-qhq2-c99f-cqjv | Impact On Windows, a process with read access to strict-lock claims can cause StrictSoft… | 4.3.0 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
+| filelock | 4.2.2 | CVE-2026-144405, GHSA-386w-3w6q-9c53 | Summary On Unix, FileLock locks a regular file that already exists at the lock path, in… | 4.2.12 | **4.3.2 へ更新した（この記録のあと）。** 1 つ目の filelock の行（CVE-2026-144333）と同じ。 |
 
 #### 画面（frontend/package-lock.json の本番の依存）
 
@@ -212,5 +212,38 @@
 ### 参考（出荷物に入らない、または脆弱性の指摘ではない）
 
 #### 画面の開発用の依存
+
+指摘なし。
+
+## 2026-12-14 14:56 JST 確認（filelock の更新の後）
+
+- 実行: `scripts/check-vulnerabilities.sh --record --label filelock の更新の後`
+- 結果: 出荷物 1 件（Python 1・画面 0・イメージ 0・取り下げられた版 0）。参考 0 件（画面の開発用 0・イメージの通常の更新 0）
+- イメージ: `docker compose build --pull --build-arg APT_REFRESH=…` で作り直した。ビルドの出力で、apt の層を作り直し、15 個の部品を更新したことと、イメージの 2 つの環境（`/opt/venv`・`/opt/conversion-venv`）に filelock 4.3.2 が入ったことを確かめた。Ubuntu のセキュリティの更新は 0 件
+- 前回（2026-12-11 08:57）の記録から、Python の filelock の指摘 30 件が消えた（4.2.2 から 4.3.2 へ更新。4.3.2 は 2026-11-27 公開）。ロックファイルの差分は filelock だけで、ほかの部品の版は変わらない
+
+### 出荷物
+
+#### Python（backend/uv.lock）
+
+| 部品 | 版 | 識別子 | 内容 | 直せる版 | 対応 |
+|---|---|---|---|---|---|
+| diskcache | 5.6.3 | PYSEC-2026-2447, CVE-2025-69872, GHSA-w8v5-vhqr-4h9v | DiskCache (python-diskcache) through 5.6.3 uses Python pickle for serialization by defaul… | なし | **使い続ける。** 2026-11-30 の記録の diskcache の行と同じ理由。2026-12-14 に、次の 2 つを確かめ直した。(a) PyPI の最新版は 5.6.3 のまま（修正版なし）。(b) アプリのコード（`backend/src`）に `set_cache`・`LlamaDiskCache`・`diskcache` が無い。見直す時機: diskcache の修正版が出たとき（更新のたびの確認で見る）。 |
+
+#### 画面（frontend/package-lock.json の本番の依存）
+
+指摘なし。
+
+#### イメージ（Ubuntu のセキュリティの更新）
+
+指摘なし。
+
+### 参考（出荷物に入らない、または脆弱性の指摘ではない）
+
+#### 画面の開発用の依存
+
+指摘なし。
+
+#### イメージの通常の更新（セキュリティの更新ではない）
 
 指摘なし。
