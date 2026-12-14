@@ -34,6 +34,11 @@ from meeting_interpreter.records.errors import RecordSaveError
 from meeting_interpreter.settings import Settings
 
 
+def to_milliseconds(moment: datetime) -> datetime:
+    """日時の、ミリ秒より細かい桁を切り捨てる（通知と記録の日時と同じ精度にする）。"""
+    return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
+
+
 @pytest.fixture
 def launcher(settings: Settings) -> FakeEngineLauncher:
     return FakeEngineLauncher(settings)
@@ -62,19 +67,28 @@ class TestAudioSocket:
     ):
         """
         【テスト対象】/ws/audio/{会議番号}
-        【テスト内容】長さの違う 3 つの発話（1 秒・2 秒・3 秒）を順に送り、字幕を受け取る
+        【テスト内容】長さの違う 3 つの発話（1 秒・2 秒・3 秒）を順に送り、字幕を受け取る。
+                    発話ごとに、声の前に 0.3 秒の無音を付け、アプリサーバーが受け取り終えて
+                    から次の発話を送る
         【期待結果】字幕が送った順に 3 件でき（原文に含まれる長さが 1 秒 → 2 秒 → 3 秒の順）、
-                    話された時刻が、その発話を送った時間帯の中にあり、順に増えること。
-                    記録の字幕も、同じ順の 1 から 3 の順番であること
+                    話された時刻が、その発話を送り始めてからアプリサーバーが受け取り終えるまでの
+                    時間帯の中にあり、順に増えること。記録の字幕も、同じ順の 1 から 3 の順番で
+                    あること
         """
         events = app_handle.events()
         meeting_id = start_meeting(app_handle)
+        received = app_handle.received_audio(meeting_id)
         windows: list[tuple[datetime, datetime]] = []
 
         with app_handle.audio(meeting_id) as audio:
+            sent = 0
             for seconds in (1.0, 2.0, 3.0):
                 begin = datetime.now(UTC)
-                speak(audio, seconds)
+                # 発話の先頭には、声の直前の無音（約 0.2 秒）が入る。前の発話の無音が入らないよう、
+                # 声の前に、それより長い無音を付ける。
+                sent += speak(audio, seconds, lead=0.3)
+                # 話された時刻は、アプリサーバーが音声を受け取った日時。受け取り終えてから閉じる。
+                received.wait_for(sent)
                 windows.append((begin, datetime.now(UTC)))
             created = events.wait_for_count("subtitle.created", 3)
 
@@ -85,7 +99,8 @@ class TestAudioSocket:
         assert lengths == sorted(lengths) and len(set(lengths)) == 3
         for item, (begin, end) in zip(created, windows, strict=True):
             spoken_at = datetime.fromisoformat(item["spoken_at"])
-            assert begin.replace(microsecond=0) <= spoken_at <= end
+            # 話された時刻は、ミリ秒より細かい桁を切り捨てた値。始まりも同じく切り捨てて比べる。
+            assert to_milliseconds(begin) <= spoken_at <= end
         stored = read_subtitles(settings, meeting_id)
         assert [row["sequence"] for row in stored] == [1, 2, 3]
         assert [row["original_text"] for row in stored] == [i["original_text"] for i in created]
@@ -532,13 +547,13 @@ class TestNotificationHub:
         elapsed = time.monotonic() - started
 
         assert elapsed < 2.0
+        # 通知の接続を読むのは、画面の読むスレッドだけにする（2 つのスレッドで同時に読めない）。
+        closed = screen.wait_closed()
+        assert closed.rcvd is not None and closed.rcvd.code == 1013
         deadline = time.monotonic() + 10
         while hub.connection_count > 0 and time.monotonic() < deadline:
             time.sleep(0.02)
         assert hub.connection_count == 0
-        with pytest.raises(ConnectionClosed):
-            for _ in range(30):
-                screen._connection.recv(timeout=5)  # noqa: SLF001
 
 
 def create_app_for_default_manager(settings: Settings):

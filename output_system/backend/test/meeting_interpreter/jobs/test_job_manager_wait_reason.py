@@ -192,11 +192,16 @@ class TestWaitReasonNotices:
         gate = BlockGate("block 1")
 
         async def scenario():
-            manager, publisher, outcomes = build(InProcessLauncher(gate))
+            launcher = InProcessLauncher(gate)
+            manager, publisher, outcomes = build(launcher)
             manager.start()
             manager.submit_summary("m1", BLOCKS)
             await wait_until(gate.reached.is_set, description="m1 の途中")
             manager.meeting_started("live")
+            # 止まるよう頼む前にブロックを進めると、要約が区切りで止まらずに完成することがある。
+            await wait_until(
+                lambda: launcher.clients[0].interrupt_count >= 1, description="中断の要求"
+            )
             gate.release.set()
             await wait_until(
                 lambda: ("queued", "meeting_in_progress") in reasons(publisher, "m1"),

@@ -4,6 +4,7 @@
 - ReadyModelManager: 準備完了を返すモデル管理部（入手も確認もしない）
 - running_app: アプリ全体を本物の uvicorn で起動する（記録データベースを開く起動の処理つき）
 - AppHandle: 起動したアプリへ、HTTP と WebSocket でつなぐ小さなクライアント
+- ReceivedAudio: 会議のセッションが受け取った音声のフレームを数え、受け取り終えるまで待つ
 """
 
 import asyncio
@@ -21,13 +22,14 @@ from typing import TypeVar
 
 import uvicorn
 from fastapi import FastAPI
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 
 from meeting_interpreter.__main__ import WEBSOCKET_IMPLEMENTATION
 from meeting_interpreter.interpreter.client import InterpreterClient
 from meeting_interpreter.interpreter.protocol import FakeEngineOptions, Start
 from meeting_interpreter.interpreter.settings import InterpreterSettings
-from meeting_interpreter.meetings.session import SessionPolicy
+from meeting_interpreter.meetings.session import MeetingSession, SessionPolicy
 from meeting_interpreter.models.manager import ModelManager, ModelStatus, ModelStatusSnapshot
 from meeting_interpreter.settings import Settings
 
@@ -248,6 +250,12 @@ class AppHandle:
         self._opened.append(connection)
         return connection
 
+    def received_audio(self, meeting_id: str) -> "ReceivedAudio":
+        """進行中の会議のセッションが受け取る音声を、これから数え始める。音声を送る前に呼ぶ。"""
+        session = self.app.state.meeting_manager.active_session
+        assert session is not None and session.meeting_id == meeting_id, "会議が進行中でありません"
+        return ReceivedAudio(session)
+
     def close_all(self) -> None:
         for item in self._opened:
             try:
@@ -257,10 +265,16 @@ class AppHandle:
 
 
 class EventStream:
-    """通知を別のスレッドで読み続け、届いた順に控える。"""
+    """通知を別のスレッドで読み続け、届いた順に控える。
+
+    接続から読むのは、読み続けるスレッドだけ。同じ接続の recv を 2 つのスレッドから同時に呼ぶと、
+    websockets が ConcurrencyError で断る。接続が閉じたことは、wait_closed で確かめる。
+    """
 
     def __init__(self, url: str, origin: str) -> None:
         self.received: list[dict] = []
+        # 読むのをやめた理由（接続が閉じたときは ConnectionClosed）。読んでいる間は None。
+        self.ended_by: BaseException | None = None
         self._condition = threading.Condition()
         self._connection = connect(url, origin=origin, open_timeout=10, legacy=True, proxy=None)
         self._thread = threading.Thread(target=self._read, daemon=True)
@@ -273,8 +287,9 @@ class EventStream:
                 with self._condition:
                     self.received.append(json.loads(text))
                     self._condition.notify_all()
-        except Exception:  # noqa: BLE001, S110 (接続が閉じたら終わる)
+        except Exception as error:  # noqa: BLE001 (接続が閉じたら終わる)
             with self._condition:
+                self.ended_by = error
                 self._condition.notify_all()
 
     def of_type(self, name: str) -> list[dict]:
@@ -303,8 +318,61 @@ class EventStream:
         )
         return self.of_type(name)
 
+    def wait_closed(self, timeout: float = 30.0) -> ConnectionClosed:
+        """アプリサーバーが接続を閉じるまで待ち、閉じたときの例外を返す。
+
+        受け取った close の符号は、返した例外の rcvd.code で分かる。
+        """
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            raise AssertionError(f"通知の接続が、{timeout} 秒たっても閉じられませんでした")
+        with self._condition:
+            ended_by = self.ended_by
+        assert isinstance(ended_by, ConnectionClosed), f"閉じる前に読めなくなりました: {ended_by!r}"
+        return ended_by
+
     def close(self) -> None:
         self._connection.close()
+
+
+class ReceivedAudio:
+    """会議のセッションが受け取った音声のフレームを数える。
+
+    画面と同じく、テストは音声を WebSocket で送り、会議の終了は別の接続（HTTP）で頼む。
+    アプリサーバーは 2 つの接続を別々に読むので、送り終えた音声を読み終える前に、終了の要求を
+    処理することがある。終了の要求のあとに読んだ音声は、受け付けない（届かなかった音声になる）。
+    送った音声がアプリサーバーに届いたことを前提にするテストは、wait_for で受け取り終えるまで
+    待ってから、次へ進む。
+
+    数えるために、セッションの push_audio を包む（受け取りの動きは変えない）。
+    """
+
+    def __init__(self, session: MeetingSession) -> None:
+        self._condition = threading.Condition()
+        self._accepted = 0
+        push_audio = session.push_audio
+
+        def counting_push_audio(pcm: bytes) -> bool:
+            accepted = push_audio(pcm)
+            if accepted:
+                with self._condition:
+                    self._accepted += 1
+                    self._condition.notify_all()
+            return accepted
+
+        session.push_audio = counting_push_audio
+
+    def wait_for(self, count: int, timeout: float = 30.0) -> None:
+        """セッションが、音声のフレームを count 件受け取るまで待つ。"""
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            while self._accepted < count:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(
+                        f"音声のフレームを {count} 件受け取りませんでした（{self._accepted} 件）"
+                    )
+                self._condition.wait(timeout=remaining)
 
 
 def _read_rows(settings: Settings, sql: str, params: tuple = ()) -> list[dict]:
@@ -368,12 +436,19 @@ def frames(pcm: bytes) -> list[bytes]:
     return [pcm[offset : offset + FRAME_BYTES] for offset in range(0, len(pcm), FRAME_BYTES)]
 
 
-def speak(connection: ClientConnection, seconds: float, *, pause: float = 0.8) -> None:
-    """声（合成音）を seconds 秒送り、そのあとに無音を送って、発話の区切りを確定させる。"""
+def speak(
+    connection: ClientConnection, seconds: float, *, pause: float = 0.8, lead: float = 0.0
+) -> int:
+    """声（合成音）を seconds 秒送り、そのあとに無音を送って、発話の区切りを確定させる。
+
+    lead を渡すと、声の前に、その秒数の無音を送る。送ったフレームの数を返す。
+    """
     from interpreter_audio import silence, tone
 
-    for frame in frames(tone(seconds) + silence(pause)):
+    sent = frames(silence(lead) + tone(seconds) + silence(pause))
+    for frame in sent:
         connection.send(frame)
+    return len(sent)
 
 
 def start_meeting(handle: "AppHandle", title: str = "定例", source: str = "system_audio") -> str:

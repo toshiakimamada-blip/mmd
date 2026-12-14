@@ -56,6 +56,17 @@ def wait_for_worker_other_than(handle: AppHandle, old_pid: int, timeout: float =
     raise AssertionError("通訳ワーカーが起動し直されませんでした")
 
 
+def wait_for_worker_gone(handle: AppHandle, old_pid: int, timeout: float = 30.0) -> None:
+    """会議が、old_pid の通訳ワーカーの停止に気づいて片付けるまで待つ（このあと起動し直す）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        session = handle.app.state.meeting_manager.active_session
+        if session is None or session.worker_pid != old_pid:
+            return
+        time.sleep(0.05)
+    raise AssertionError("会議が、通訳ワーカーの停止に気づきませんでした")
+
+
 def kill_worker(pid: int) -> None:
     """ワーカーを異常終了させる（プロセスのグループごと SIGKILL）。"""
     os.killpg(pid, signal.SIGKILL)
@@ -180,8 +191,9 @@ class TestRestartAfterTheWorkerStops:
     def test_should_finish_the_meeting_that_is_ended_while_the_worker_restarts(self, settings):
         """
         【テスト対象】起動し直している間に届いた、会議の終了の要求
-        【テスト内容】2 回目の起動に 1.5 秒かかるようにして、ワーカーを強制終了した直後に、
-                    発話を送って、会議を終了する
+        【テスト内容】2 回目の起動に 1.5 秒かかるようにして、ワーカーを強制終了する。会議が
+                    ワーカーの停止に気づいて起動し直し始めたら、発話を送り、アプリサーバーが
+                    受け取り終えてから、会議を終了する
         【期待結果】終了の要求は、起動し直したワーカーが音声を字幕にしてから戻り、
                     状態が要約作成中になること
         """
@@ -197,11 +209,16 @@ class TestRestartAfterTheWorkerStops:
             try:
                 meeting_id = start_meeting(handle)
                 old_pid = wait_for_worker(handle)
+                received = handle.received_audio(meeting_id)
                 with handle.audio(meeting_id) as audio:
                     kill_worker(old_pid)
-                    time.sleep(0.3)
-                    for frame in frames(tone(1.0)):
+                    # 停止に気づく前に終了を頼むと、起動し直しの間の終了ではなくなる。
+                    wait_for_worker_gone(handle, old_pid)
+                    sent = frames(tone(1.0))
+                    for frame in sent:
                         audio.send(frame)
+                    # 終了の要求は別の接続で届く。音声を受け取り終えてから頼む。
+                    received.wait_for(len(sent))
                     status, body = handle.post(f"/api/meetings/{meeting_id}/end")
             finally:
                 handle.close_all()
