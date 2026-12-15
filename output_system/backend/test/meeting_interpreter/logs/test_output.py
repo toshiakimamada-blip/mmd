@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -432,8 +433,13 @@ class TestRuntimeLogsThatMayShowTheMessage:
         (entry,) = [json.loads(line) for line in captured.out.splitlines()]
         assert "message" not in entry
         assert entry["dropped_field_count"] == 1
+        # 日時は、出した時刻で数字の並びが変わる（例: 41.161 は、引数の 1.1 を含む）。日時が
+        # 数字だけの決まった形であることを確かめてから、日時を除いた出力で、引数が現れないことを
+        # 確かめる。
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", entry["timestamp"])
+        without_timestamp = captured.out.replace(entry["timestamp"], "", 1)
         for part in (*args, "secret-title-xyz", "田中", "hello"):
-            assert str(part) not in captured.out
+            assert str(part) not in without_timestamp
 
     def test_should_withhold_a_fixed_template_whose_arguments_do_not_fit(self, capsys):
         """

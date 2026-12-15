@@ -52,6 +52,7 @@ class InProcessGenerationClient:
         self._trace_id = "fake"
         # 送った CPU の割り当ての変更。
         self.cpu_requests: list[CpuMode] = []
+        # ワーカーへ届けた中断の要求の数。届けたあとで数える（数が増えたら、要求は届いている）。
         self.interrupt_count = 0
         self.pid: int | None = None
 
@@ -95,8 +96,8 @@ class InProcessGenerationClient:
         self._worker_or_raise().set_cpu_mode(mode)
 
     def interrupt(self) -> None:
-        self.interrupt_count += 1
         self._worker_or_raise().request_interrupt()
+        self.interrupt_count += 1
 
     def get(self, timeout: float | None = None) -> OutputMessage | WorkerExited | None:
         try:

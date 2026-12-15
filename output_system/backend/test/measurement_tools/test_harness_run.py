@@ -5,6 +5,7 @@ AI モデルは使わない。通訳ワーカーも生成ワーカーも、偽�
 段ごとの時間と、字幕の遅れの計算を、決まった値で確かめられる。
 """
 
+import itertools
 import sys
 import time
 from collections.abc import Iterator
@@ -273,7 +274,8 @@ class TestGenerationRequests:
         """
         【テスト対象】harness_run.request_summary
         【テスト内容】生成に 0.2 秒かかる偽のエンジンへ、3 ブロックの要約を依頼する
-        【期待結果】ブロックごとの時間が 3 つ（どれも 0.2 秒以上）、統合の時間があり（0.2 秒以上）、
+        【期待結果】ブロックごとの時間が 3 つあり、依頼から n 個目のブロックの終わりまでが
+            0.2 × n 秒以上。統合の時間があり、依頼から統合の終わりまでが 0.2 × 4 秒以上。
             合計は、ブロックの時間と統合の時間の合計に等しい
         """
         client = generation
@@ -290,9 +292,14 @@ class TestGenerationRequests:
         finally:
             log.stop()
         assert len(result.block_seconds) == 3
-        assert all(seconds >= 0.2 for seconds in result.block_seconds)
+        # 時間は、ハーネスがメッセージを受け取った時刻の差。受け取りの遅れはメッセージごとに
+        # 違うので、隣り合うメッセージの差は 0.2 秒を下回ることがある。依頼からの経過時間で
+        # 確かめる（n 個目の中間メモは、依頼のあとに 0.2 秒の生成を n 回終えてから届く）。
+        elapsed = list(itertools.accumulate(result.block_seconds))
+        assert all(seconds >= 0.2 * n for n, seconds in enumerate(elapsed, start=1))
         assert result.merge_seconds is not None
-        assert result.merge_seconds >= 0.2
+        assert result.merge_seconds >= 0
+        assert result.seconds >= 0.2 * 4
         assert result.seconds == pytest.approx(sum(result.block_seconds) + result.merge_seconds)
         assert result.summary.text.overview.startswith("概要")
 

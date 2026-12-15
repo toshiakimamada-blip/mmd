@@ -126,17 +126,20 @@ class TestMeetingStartAndEndLogs:
     ):
         """
         【テスト対象】会議の終了の処理ログ（終了ボタンの受け付けの時点ではない）
-        【テスト内容】文字起こしに 0.2 秒かかるエンジンで、3 つの発話をすぐ続けて送り、字幕が
-                    できる前に
-                    会議を終了する。届いている音声を最後まで字幕にしてから終わる
+        【テスト内容】文字起こしに 0.2 秒かかるエンジンで、3 つの発話をすぐ続けて送り、
+                    アプリサーバーが音声を受け取り終えたら、字幕ができるのを待たずに会議を終了
+                    する。届いている音声を最後まで字幕にしてから終わる
         【期待結果】3 件の字幕の記録（subtitle_sent）が、すべて meeting_ended より前に出ること。
                     meeting_ended の日時は、最後の字幕を画面へ送った日時以降で、記録した終了日時の
                     近く（1 秒以内）であること。item_count が 3 であること
         """
         meeting_id = start_meeting(app_handle)
+        received = app_handle.received_audio(meeting_id)
         with app_handle.audio(meeting_id) as audio:
-            for _ in range(3):
-                speak(audio, 1.0, pause=0.6)
+            sent = sum(speak(audio, 1.0, pause=0.6) for _ in range(3))
+            # 終了の要求は別の接続で届く。送った音声を、アプリサーバーが受け取り終えてから頼む
+            # （終了の要求のあとに読んだ音声は、届かなかった音声になる）。
+            received.wait_for(sent)
             status, _ = app_handle.post(f"/api/meetings/{meeting_id}/end")
         assert status == 200
         lines, _ = wait_for_logs(
