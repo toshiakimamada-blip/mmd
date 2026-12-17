@@ -2,7 +2,7 @@
 
 出荷するイメージに入る部品を、メタデータから機械的に集めた一覧です。**このファイルは道具（`scripts/license_inventory.py`）が作ります。手で書き換えません。** 集め直す手順は[licenses.md](licenses.md)の「一覧の更新」にあります。
 
-- 集めた日: 2026-12-14
+- 集めた日: 2026-12-17
 - 集めたイメージ: toshiakimamada-blip-mmd-output-system（イメージ ID sha256:8cf555a24b42、作成 2026-12-14 14:55 JST）
 - 部品の数: Python 52・画面 6・Ubuntu 108
 - 名前で判定した部品: Python 52・画面 6・Ubuntu 38
@@ -88,14 +88,14 @@
 
 ## Ubuntu 24.04 の部品
 
-イメージの土台（ubuntu:24.04）と、apt で入れた部品の全件です。ライセンスは、各部品の copyright ファイル（イメージの `/usr/share/doc/<名前>/copyright`）の「License:」の名前です。名前は Debian 独自の書き方が多く、式や説明の文も混ざるため、名前らしいものだけを出します。「非商用に限るか」は、名前に非商用に限る語が無く、かつ配布の区分が main（自由に再配布できる自由なソフトウェアだけを入れる区分）なら「いいえ」にします。
+イメージの土台（ubuntu:24.04）と、apt で入れた部品の全件です。ライセンスは、各部品の copyright ファイル（イメージの `/usr/share/doc/<名前>/copyright`）の「License:」の名前です。名前は Debian 独自の書き方が多く、式や説明の文も混ざるため、名前らしいものだけを出します。「License:」の後ろが本文の文の値は、名前に使いません。「本文から: 」は、「License:」の名前を読み取れない部品について、copyright の本文に出る決まった言い回し（GNU General Public License・GNU Lesser General Public License・GCC Runtime Library Exception・Python Software Foundation License Version 2）から見つけた名前です。本文に名前が出ることを示すだけで、部品全体のライセンスとは限りません（ほかの部品の説明や、ライセンスの歴史の文に出ることもあります）。注意の欄は、これらの名前から作ります。「非商用に限るか」は、名前に非商用に限る語が無く、かつ配布の区分が main（自由に再配布できる自由なソフトウェアだけを入れる区分）なら「いいえ」にします。本文から見つけた名前は、この判定に使いません。
 
 ### Ubuntu 24.04 の部品の一覧
 
 | 名前 | 版 | ライセンス（copyright の表記。名前らしいものだけ） | 配布の区分 | 入手先 | 非商用に限るか | 注意 |
 |---|---|---|---|---|---|---|
 | apt | 2.8.4ubuntu0.1 | GPL-2+、GPL-2、BSD-3-clause、Expat | main | https://packages.ubuntu.com/noble/apt | いいえ | 強いコピーレフト（GPL） |
-| base-files | 13ubuntu10.5 | （記載なし） | main | https://packages.ubuntu.com/noble/base-files | いいえ |  |
+| base-files | 13ubuntu10.5 | 本文から: GPL | main | https://packages.ubuntu.com/noble/base-files | いいえ | 強いコピーレフト（GPL） |
 | base-passwd | 3.6.3build1 | GPL-2、public-domain | main | https://packages.ubuntu.com/noble/base-passwd | いいえ | 強いコピーレフト（GPL） |
 | bash | 5.2.21-2ubuntu4 | GPL-3+、GPL-2+、GFDL-NIV-1.3、Latex2e、BSD-4-clause-UC、MIT-like、permissive | main | https://packages.ubuntu.com/noble/bash | いいえ | 強いコピーレフト（GPL）。例外つき |
 | bsdutils | 1:2.39.3-9ubuntu6.7 | GPL-2+、GPL-2、GPL-3+、public-domain、BSD-4-clause、MIT、BSD-3-clause、BSLA ほか | main | https://packages.ubuntu.com/noble/bsdutils | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
@@ -108,7 +108,7 @@
 | dpkg | 1.22.6ubuntu6.6 | GPL-2+、public-domain-s-s-d | main | https://packages.ubuntu.com/noble/dpkg | いいえ | 強いコピーレフト（GPL） |
 | e2fsprogs | 1.47.0-2.4~exp1ubuntu4.1 | GPL-2、LGPL-2、BSD-3-Clause、Apache-2、ISC、GPL、MIT-US-export、Kazlib ほか | main | https://packages.ubuntu.com/noble/e2fsprogs | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | findutils | 4.9.0-5build1 | GFDL-NIV-1.3+、GPL-3+、FSFAP、FSFULLR、GPL-2+、X11、public-domain、GPL ほか | main | https://packages.ubuntu.com/noble/findutils | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
-| gcc-14-base | 14.2.0-4ubuntu2~24.04.2 | （記載なし） | main | https://packages.ubuntu.com/noble/gcc-14-base | いいえ |  |
+| gcc-14-base | 14.2.0-4ubuntu2~24.04.2 | 本文から: GPL、GCC-exception、LGPL | main | https://packages.ubuntu.com/noble/gcc-14-base | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | gpgv | 2.4.4-2ubuntu17.7 | GPL-3+、permissive、LGPL-2.1+、LGPL-3+、GPL-2+、Expat、BSD-3-clause、RFC-Reference ほか | main | https://packages.ubuntu.com/noble/gpgv | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | grep | 3.11-4build1 | GPL-3+ | main | https://packages.ubuntu.com/noble/grep | いいえ | 強いコピーレフト（GPL） |
 | gzip | 1.12-1ubuntu3.2 | GPL-3+、GFDL-1.3+-no-invariant、FSF-manpages | main | https://packages.ubuntu.com/noble/gzip | いいえ | 強いコピーレフト（GPL） |
@@ -122,19 +122,19 @@
 | libaudit1 | 1:3.1.2-2.1ubuntu0.1 | GPL-2、LGPL-2.1 | main | https://packages.ubuntu.com/noble/libaudit1 | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | libblkid1 | 2.39.3-9ubuntu6.7 | GPL-2+、GPL-2、GPL-3+、public-domain、BSD-4-clause、MIT、BSD-3-clause、BSLA ほか | main | https://packages.ubuntu.com/noble/libblkid1 | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | libbz2-1.0 | 1.0.8-5.1ubuntu0.1 | BSD-variant、GPL-2 | main | https://packages.ubuntu.com/noble/libbz2-1.0 | いいえ | 強いコピーレフト（GPL） |
-| libc-bin | 2.39-0ubuntu8.13 | （記載なし） | main | https://packages.ubuntu.com/noble/libc-bin | いいえ |  |
-| libc6 | 2.39-0ubuntu8.13 | （記載なし） | main | https://packages.ubuntu.com/noble/libc6 | いいえ |  |
+| libc-bin | 2.39-0ubuntu8.13 | 本文から: LGPL、GPL | main | https://packages.ubuntu.com/noble/libc-bin | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
+| libc6 | 2.39-0ubuntu8.13 | 本文から: LGPL、GPL | main | https://packages.ubuntu.com/noble/libc6 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
 | libcap-ng0 | 0.8.4-2build2 | LGPL-2.1+、GPL-2+、GPL-3 | main | https://packages.ubuntu.com/noble/libcap-ng0 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
 | libcap2 | 1:2.66-5ubuntu2.4 | BSD-3-clause、GPL-2、GPL-2+ | main | https://packages.ubuntu.com/noble/libcap2 | いいえ | 強いコピーレフト（GPL） |
 | libcom-err2 | 1.47.0-2.4~exp1ubuntu4.1 | GPL-2、LGPL-2、BSD-3-Clause、Apache-2、ISC、GPL、MIT-US-export、Kazlib ほか | main | https://packages.ubuntu.com/noble/libcom-err2 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
-| libcrypt1 | 1:4.4.36-4build1 | （記載なし） | main | https://packages.ubuntu.com/noble/libcrypt1 | いいえ |  |
+| libcrypt1 | 1:4.4.36-4build1 | 本文から: LGPL | main | https://packages.ubuntu.com/noble/libcrypt1 | いいえ | 弱いコピーレフト（LGPL） |
 | libdb5.3t64 | 5.3.28+dfsg2-7 | Sleepycat、BSD-3-clause、Ms-PL、GPL、Artistic、X11、MIT-old、TCL-like ほか | main | https://packages.ubuntu.com/noble/libdb5.3t64 | いいえ | 強いコピーレフト（GPL） |
 | libdebconfclient0 | 0.271ubuntu3 | BSD-2-Clause、GPL-2+、BSD-2-clause | main | https://packages.ubuntu.com/noble/libdebconfclient0 | いいえ | 強いコピーレフト（GPL） |
 | libexpat1 | 2.6.1-2ubuntu0.9 | MIT | main | https://packages.ubuntu.com/noble/libexpat1 | いいえ |  |
 | libext2fs2t64 | 1.47.0-2.4~exp1ubuntu4.1 | GPL-2、LGPL-2、BSD-3-Clause、Apache-2、ISC、GPL、MIT-US-export、Kazlib ほか | main | https://packages.ubuntu.com/noble/libext2fs2t64 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | libffi8 | 3.4.6-1build1 | Expat、X11、GPL-2+、GPL-3+、MPL-1.1、LGPL-2.1+、public-domain、GPL | main | https://packages.ubuntu.com/noble/libffi8 | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（MPL）、弱いコピーレフト（LGPL） |
-| libgcc-s1 | 14.2.0-4ubuntu2~24.04.2 | （記載なし） | main | https://packages.ubuntu.com/noble/libgcc-s1 | いいえ |  |
-| libgcrypt20 | 1.10.3-2ubuntu0.2 | （記載なし） | main | https://packages.ubuntu.com/noble/libgcrypt20 | いいえ |  |
+| libgcc-s1 | 14.2.0-4ubuntu2~24.04.2 | 本文から: GPL、GCC-exception、LGPL | main | https://packages.ubuntu.com/noble/libgcc-s1 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
+| libgcrypt20 | 1.10.3-2ubuntu0.2 | 本文から: LGPL、GPL | main | https://packages.ubuntu.com/noble/libgcrypt20 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
 | libgmp10 | 2:6.3.0+dfsg-2ubuntu6.1 | GPL-2+、LGPL-3+、GPL-3+ | main | https://packages.ubuntu.com/noble/libgmp10 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | libgnutls30t64 | 3.8.3-1.1ubuntu3.6 | Expat、Apache-2.0、LGPLv3+_or_GPLv2+、LGPLv2.1+、GPLv3+、BSD-3-Clause | main | https://packages.ubuntu.com/noble/libgnutls30t64 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
 | libgpg-error0 | 1.47-3build2.1 | LGPL-2.1+、BSD-3-clause、g10-permissive、GPL-3+ | main | https://packages.ubuntu.com/noble/libgpg-error0 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
@@ -154,9 +154,9 @@
 | libpam0g | 1.5.3-5ubuntu5.7 | BSD-3-clause、GPL、GPL-2、GPL-2+、GPL-3、GPL-3+、BSD-tcp_wrappers、LGPL-2+ ほか | main | https://packages.ubuntu.com/noble/libpam0g | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | libpcre2-8-0 | 10.42-4ubuntu2.2 | BSD-3-clause-Cambridge、BSD-3-clause、X11、BSD-2-clause、public-domain | main | https://packages.ubuntu.com/noble/libpcre2-8-0 | いいえ |  |
 | libproc2-0 | 2:4.0.4-4ubuntu3.3 | LGPL-2.1+、LGPL-2.0+、GPL-2.0+ | main | https://packages.ubuntu.com/noble/libproc2-0 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
-| libpython3-stdlib | 3.12.3-0ubuntu2.1 | （記載なし） | main | https://packages.ubuntu.com/noble/libpython3-stdlib | いいえ |  |
-| libpython3.12-minimal | 3.12.3-1ubuntu0.18 | Redistribution、using、its、copy、modify、implied | main | https://packages.ubuntu.com/noble/libpython3.12-minimal | いいえ |  |
-| libpython3.12-stdlib | 3.12.3-1ubuntu0.18 | Redistribution、using、its、copy、modify、implied | main | https://packages.ubuntu.com/noble/libpython3.12-stdlib | いいえ |  |
+| libpython3-stdlib | 3.12.3-0ubuntu2.1 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/libpython3-stdlib | いいえ | 強いコピーレフト（GPL） |
+| libpython3.12-minimal | 3.12.3-1ubuntu0.18 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/libpython3.12-minimal | いいえ | 強いコピーレフト（GPL） |
+| libpython3.12-stdlib | 3.12.3-1ubuntu0.18 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/libpython3.12-stdlib | いいえ | 強いコピーレフト（GPL） |
 | libreadline8t64 | 8.2-4build1 | GPL-3+、GPL-2+、GFDL-NIV-1.3+、ISC-no-attribution、GPL-3 | main | https://packages.ubuntu.com/noble/libreadline8t64 | いいえ | 強いコピーレフト（GPL） |
 | libseccomp2 | 2.5.5-1ubuntu3.1 | LGPL-2.1 | main | https://packages.ubuntu.com/noble/libseccomp2 | いいえ | 弱いコピーレフト（LGPL） |
 | libselinux1 | 3.5-2ubuntu2.1 | public-domain、GPL-2 | main | https://packages.ubuntu.com/noble/libselinux1 | いいえ | 強いコピーレフト（GPL） |
@@ -167,9 +167,9 @@
 | libsqlite3-0 | 3.45.1-1ubuntu2.12 | public-domain、GPL-2+ | main | https://packages.ubuntu.com/noble/libsqlite3-0 | いいえ | 強いコピーレフト（GPL） |
 | libss2 | 1.47.0-2.4~exp1ubuntu4.1 | GPL-2、LGPL-2、BSD-3-Clause、Apache-2、ISC、GPL、MIT-US-export、Kazlib ほか | main | https://packages.ubuntu.com/noble/libss2 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | libssl3t64 | 3.0.13-0ubuntu3.18 | Apache-2.0、Artistic、GPL-1+ | main | https://packages.ubuntu.com/noble/libssl3t64 | いいえ | 強いコピーレフト（GPL） |
-| libstdc++6 | 14.2.0-4ubuntu2~24.04.2 | （記載なし） | main | https://packages.ubuntu.com/noble/libstdc++6 | いいえ |  |
+| libstdc++6 | 14.2.0-4ubuntu2~24.04.2 | 本文から: GPL、GCC-exception、LGPL | main | https://packages.ubuntu.com/noble/libstdc++6 | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | libsystemd0 | 255.4-1ubuntu8.19 | LGPL-2.1+、CC0-1.0、GPL-2、Expat、public-domain、GPL-2+ | main | https://packages.ubuntu.com/noble/libsystemd0 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL）。例外つき |
-| libtasn1-6 | 4.19.0-3ubuntu0.24.04.2 | （記載なし） | main | https://packages.ubuntu.com/noble/libtasn1-6 | いいえ |  |
+| libtasn1-6 | 4.19.0-3ubuntu0.24.04.2 | 本文から: LGPL、GPL | main | https://packages.ubuntu.com/noble/libtasn1-6 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
 | libtinfo6 | 6.4+20240113-1ubuntu2.2 | MIT、X11、BSD-3-clause | main | https://packages.ubuntu.com/noble/libtinfo6 | いいえ |  |
 | libudev1 | 255.4-1ubuntu8.19 | LGPL-2.1+、CC0-1.0、GPL-2、Expat、public-domain、GPL-2+ | main | https://packages.ubuntu.com/noble/libudev1 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL）。例外つき |
 | libunistring5 | 1.1-2build1.1 | LGPL-3+、GPL-2+、FreeSoftware、GPL-3+、GFDL-NIV-1.2+、Expat、X11 | main | https://packages.ubuntu.com/noble/libunistring5 | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL）。例外つき |
@@ -188,17 +188,17 @@
 | passwd | 1:4.13+dfsg1-4ubuntu3.2 | BSD-3-clause、GPL-1、GPL-2+、public-domain | main | https://packages.ubuntu.com/noble/passwd | いいえ | 強いコピーレフト（GPL） |
 | perl-base | 5.38.2-3.2ubuntu0.7 | GPL-1+、Artistic、Expat、REGCOMP、GPL-3+-WITH-BISON-EXCEPTION、Unicode、BZIP、ZLIB ほか | main | https://packages.ubuntu.com/noble/perl-base | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | procps | 2:4.0.4-4ubuntu3.3 | LGPL-2.1+、LGPL-2.0+、GPL-2.0+ | main | https://packages.ubuntu.com/noble/procps | いいえ | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |
-| python3 | 3.12.3-0ubuntu2.1 | （記載なし） | main | https://packages.ubuntu.com/noble/python3 | いいえ |  |
-| python3-minimal | 3.12.3-0ubuntu2.1 | （記載なし） | main | https://packages.ubuntu.com/noble/python3-minimal | いいえ |  |
-| python3.12 | 3.12.3-1ubuntu0.18 | Redistribution、using、its、copy、modify、implied | main | https://packages.ubuntu.com/noble/python3.12 | いいえ |  |
-| python3.12-minimal | 3.12.3-1ubuntu0.18 | Redistribution、using、its、copy、modify、implied | main | https://packages.ubuntu.com/noble/python3.12-minimal | いいえ |  |
+| python3 | 3.12.3-0ubuntu2.1 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/python3 | いいえ | 強いコピーレフト（GPL） |
+| python3-minimal | 3.12.3-0ubuntu2.1 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/python3-minimal | いいえ | 強いコピーレフト（GPL） |
+| python3.12 | 3.12.3-1ubuntu0.18 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/python3.12 | いいえ | 強いコピーレフト（GPL） |
+| python3.12-minimal | 3.12.3-1ubuntu0.18 | 本文から: PSF-2.0、GPL | main | https://packages.ubuntu.com/noble/python3.12-minimal | いいえ | 強いコピーレフト（GPL） |
 | readline-common | 8.2-4build1 | GPL-3+、GPL-2+、GFDL-NIV-1.3+、ISC-no-attribution、GPL-3 | main | https://packages.ubuntu.com/noble/readline-common | いいえ | 強いコピーレフト（GPL） |
 | sed | 4.9-2ubuntu0.24.04.1 | GPL-3+、X11、GFDL-NIV-1.3+、ISC、BSD-4-clause-UC、BSL-1、pcre | main | https://packages.ubuntu.com/noble/sed | いいえ | 強いコピーレフト（GPL） |
 | sensible-utils | 0.0.22 | GPL-2+、All-permissive、configure、installsh、BSD-2-clause | main | https://packages.ubuntu.com/noble/sensible-utils | いいえ | 強いコピーレフト（GPL） |
 | sysvinit-utils | 3.08-6ubuntu3 | GPL-2.0+、LGPL-2.1+、GPL-3.0、GPL-2.0 | main | https://packages.ubuntu.com/noble/sysvinit-utils | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | tar | 1.35+dfsg-3ubuntu0.5 | GPL-3+、LGPL-2.1+、LGPL-3+、GPL-2+ | main | https://packages.ubuntu.com/noble/tar | いいえ | 強いコピーレフト（GPL）。例外つき、弱いコピーレフト（LGPL） |
 | tzdata | 2026f-0ubuntu0.24.04.1 | public-domain、ICU | main | https://packages.ubuntu.com/noble/tzdata | いいえ |  |
-| ubuntu-keyring | 2023.11.28.1 | （記載なし） | main | https://packages.ubuntu.com/noble/ubuntu-keyring | いいえ |  |
+| ubuntu-keyring | 2023.11.28.1 | 本文から: GPL | main | https://packages.ubuntu.com/noble/ubuntu-keyring | いいえ | 強いコピーレフト（GPL） |
 | unminimize | 0.2.1 | GPL-2.0+ | main | https://packages.ubuntu.com/noble/unminimize | いいえ | 強いコピーレフト（GPL） |
 | util-linux | 2.39.3-9ubuntu6.7 | GPL-2+、GPL-2、GPL-3+、public-domain、BSD-4-clause、MIT、BSD-3-clause、BSLA ほか | main | https://packages.ubuntu.com/noble/util-linux | いいえ | 強いコピーレフト（GPL）、弱いコピーレフト（LGPL） |
 | zlib1g | 1:1.3.dfsg-3.1ubuntu2.3 | Zlib | main | https://packages.ubuntu.com/noble/zlib1g | いいえ |  |
