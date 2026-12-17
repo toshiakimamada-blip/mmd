@@ -85,6 +85,15 @@ NOTICE（第三者の部品と AI モデルの表示）
 - CTranslate2（MIT License。Copyright (c) 2018- SYSTRAN。Copyright (c) 2019- The OpenNMT Authors）
   https://github.com/OpenNMT/CTranslate2
   wheel に、GCC の OpenMP の実行時ライブラリ（libgomp）が同梱されています。
+  wheel の共有ライブラリ（libctranslate2）の中に、次の 2 つが取り込まれています。どちらも OSS では
+  なく、wheel には条件文が入っていません。
+  - Intel oneMKL（Intel の数値計算の部品）。利用条件は Intel Simplified Software License です。
+    "oneMKL is always licensed under the Intel Simplified Software License"
+    https://www.intel.com/content/www/us/en/developer/articles/tool/onemkl-license-faq.html
+    条件文: https://www.intel.com/content/dam/develop/external/us/en/documents/pdf/intel-simplified-software-license.pdf
+  - NVIDIA の CUDA の実行時ライブラリ。利用条件は NVIDIA の CUDA の利用許諾です。
+    https://docs.nvidia.com/cuda/eula/index.html
+  同じ共有ライブラリに、oneDNN と spdlog も取り込まれています。
 - llama-cpp-python（MIT License。Copyright (c) 2023 Andrei Betlen）
   https://github.com/abetlen/llama-cpp-python
   イメージの中で、ソースから組み立てます。組み立てた共有ライブラリ（libllama・libggml）は、
@@ -95,11 +104,18 @@ NOTICE（第三者の部品と AI モデルの表示）
 - SentencePiece・tokenizers・flatbuffers（Apache License 2.0）。
 - PyTorch の CPU 版（BSD-3-Clause・Apache-2.0 など）と transformers（Apache License 2.0）。
   翻訳モデルの変換のときだけ使います。PyTorch の wheel に、GCC の OpenMP の実行時ライブラリ
-  （torch/lib/libgomp.so.1）が同梱されています。
+  （torch/lib/libgomp.so.1）が同梱されています。wheel のライセンス文に、libgomp のライセンス文
+  （GCC Runtime Library Exception）は入っていません。
+  PyTorch の共有ライブラリ（torch/lib/libtorch_cpu.so）の中に、Intel oneMKL が取り込まれています。
+  利用条件は、上の CTranslate2 の項と同じ Intel Simplified Software License です。
+  条件文: https://www.intel.com/content/dam/develop/external/us/en/documents/pdf/intel-simplified-software-license.pdf
 - PyAV（av。BSD-3-Clause）。wheel に、FFmpeg と、その依存の共有ライブラリ（libx264・libx265・
-  libgnutls・libgmp など）が同梱されています。同梱の FFmpeg 自身のライセンスの表示は
-  "LGPL version 3 or later" です。同梱の libx264・libx265 は、上流の公開元が GNU GPL で
-  公開している部品です。wheel には、FFmpeg とこれらのライセンス文は入っていません。
+  libgnutls・libgmp など）が同梱されています。同梱の libx264・libx265 は、上流の公開元が GNU GPL で
+  公開している部品です。同梱の FFmpeg 自身のライセンスの表示は "LGPL version 3 or later" ですが、
+  これは、PyAV の側（pyav-ffmpeg）のパッチが、FFmpeg の組み立ての設定で libx264・libx265 を
+  GPL の部品の一覧から外した結果です。同梱の部品全体のライセンスではありません。
+  https://github.com/PyAV-Org/pyav-ffmpeg/blob/9.0.2-4/patches/ffmpeg.patch
+  wheel には、FFmpeg とこれらのライセンス文は入っていません。
   配布するときは再評価が要ります（docs/licenses.md）。
 
 ======================================================================

@@ -281,6 +281,46 @@ def test_should_ask_the_user_to_confirm_and_leave_result_fields_blank(licenses: 
     assert "AI は、法的な判断をしていません" in licenses
 
 
+def test_should_have_a_result_row_for_every_confirmation_item(licenses: str):
+    """
+    【テスト対象】docs/licenses.md「利用者に確認してほしいこと」と「確認の結果」の表
+    【期待結果】確認事項の番号（「**1. 」など）と、確認の結果の表の番号が、1 から順に同じ。
+        Intel oneMKL と CUDA の実行時ライブラリの確認事項（6・7）を含む
+        （確認事項を足したのに、結果を書く欄が無い状態を見つける）
+    """
+    asked = re.findall(
+        r"^\*\*(\d+)\. ", section_of(licenses, "## 利用者に確認してほしいこと"), re.MULTILINE
+    )
+    rows = [row[0] for row in table_rows(licenses, "## 確認の結果") if row[0].isdigit()]
+
+    assert asked == rows == [str(n) for n in range(1, len(asked) + 1)]
+    assert len(asked) >= 7
+
+
+def test_should_state_the_terms_inside_compiled_packages_with_their_sources(licenses: str):
+    """
+    【テスト対象】docs/licenses.md「注意の要る部品」と NOTICE
+    【期待結果】道具の一覧に出ない、部品の中に取り込まれたものの条件が、出典の URL つきで
+        書かれている。
+        - ctranslate2 と torch の中の Intel oneMKL（Intel Simplified Software License）
+        - ctranslate2 の中の NVIDIA の CUDA の実行時ライブラリ（CUDA の利用許諾）
+        - av の FFmpeg の「LGPL version 3 or later」の表示を生んだ pyav-ffmpeg のパッチ
+    """
+    notice = NOTICE.read_text(encoding="utf-8")
+    section = section_of(licenses, "## 注意の要る部品")
+
+    assert "Intel Simplified Software License" in section
+    assert "Intel Simplified Software License" in notice
+    for url in (
+        "https://www.intel.com/content/dam/develop/external/us/en/documents/pdf/"
+        "intel-simplified-software-license.pdf",
+        "https://docs.nvidia.com/cuda/eula/index.html",
+        "https://github.com/PyAV-Org/pyav-ffmpeg/blob/9.0.2-4/patches/ffmpeg.patch",
+    ):
+        assert url in section, url
+        assert url in notice, url
+
+
 def test_should_keep_every_relative_link_in_the_license_docs_valid(licenses: str, components: str):
     """
     【テスト対象】docs/licenses.md・docs/licenses-components.md の、同じリポジトリ内へのリンク

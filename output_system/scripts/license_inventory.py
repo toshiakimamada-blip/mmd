@@ -415,6 +415,29 @@ def collect_npm(lock_path: Path) -> list[dict[str, Any]]:
 
 _LICENSE_LINE: Final = re.compile(r"^License:\s*(\S.*?)\s*$")
 
+# copyright の本文に出る、ライセンスの正式な名前の言い回しと、表に出す短い名前。
+# 「License:」の欄に名前を書かない copyright（DEP-5 の形式でないもの）の手がかりにする。
+# 本文に名前が出ることを示すだけで、部品全体のライセンスとは限らない（ほかの部品の説明や、
+# ライセンスの歴史の文に出ることもある）。そのため、「非商用に限るか」の判定には使わない。
+# 「GNU Lesser General Public License」は「GNU General」で始まらないため、
+# GPL の言い回しに当たらない。
+_TEXT_LICENSES: Final = (
+    (re.compile(r"GNU\s+(?:Lesser|Library)\s+General\s+Public\s+Licen[cs]e", re.I), "LGPL"),
+    (re.compile(r"GNU\s+General\s+Public\s+Licen[cs]e", re.I), "GPL"),
+    (re.compile(r"GCC\s+Runtime\s+Library\s+Exception", re.I), "GCC-exception"),
+    (re.compile(r"Python\s+Software\s+Foundation\s+License\s+Version\s+2", re.I), "PSF-2.0"),
+)
+
+
+def _text_licenses(text: str) -> list[str]:
+    """copyright の本文から、決まった言い回しで書かれたライセンスの名前を、本文に出た順に返す。"""
+    found: list[tuple[int, str]] = []
+    for pattern, name in _TEXT_LICENSES:
+        match = pattern.search(text)
+        if match:
+            found.append((match.start(), name))
+    return [name for _, name in sorted(found)]
+
 
 def _dpkg_installed(status_path: Path) -> list[tuple[str, str, str]]:
     """dpkg の状態のファイルから、導入済みの (名前, 版, 配布の区分) を読む。
@@ -445,7 +468,9 @@ def collect_os(status_path: Path, doc_dir: Path) -> list[dict[str, Any]]:
 
     Returns:
         部品ごとの辞書。キーは、name・version・component（配布の区分。main など）・
-        licenses（copyright の「License:」の名前）・has_copyright_file・
+        licenses（copyright の「License:」の名前）・
+        text_licenses（copyright の本文に、決まった言い回しで出るライセンスの名前。
+        `_TEXT_LICENSES` の説明のとおり、手がかりで、判定には使わない）・has_copyright_file・
         noncommercial_lines（copyright の本文に、非商用に限る語を含む行。
         読んで確かめるための手がかりで、使うことを非商用に限る意味とは限らない）。
     """
@@ -466,6 +491,7 @@ def collect_os(status_path: Path, doc_dir: Path) -> list[dict[str, Any]]:
                 "version": version,
                 "component": component,
                 "licenses": licenses,
+                "text_licenses": _text_licenses(text),
                 "has_copyright_file": copyright_file.is_file(),
                 "noncommercial_lines": [
                     line.strip()[:200] for line in text.splitlines() if _NONCOMMERCIAL.search(line)
@@ -629,16 +655,35 @@ class Problem:
 
 _IDENTIFIER: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_~-]{0,39}$")
 _MAX_OS_NAMES: Final = 8
+# 「License:」の値の中の、例外の句（「with Bison exception」など）。名前の式かを見る前に除く。
+_EXCEPTION_CLAUSE: Final = re.compile(r"\s+with\s+[^,;()]*?\bexception\b", re.IGNORECASE)
+# 本文の言い回しから見つけた名前のうち、例外の名前。
+# コピーレフトの強さではなく、「例外つき」にする。
+_TEXT_EXCEPTION: Final = "GCC-exception"
+
+
+def _is_name_expression(value: str) -> bool:
+    """copyright の「License:」の値が、ライセンスの名前の式かを返す。
+
+    DEP-5 の形式でない copyright は、「License:」の後ろに、本文の書き出しの文を書くことがある
+    （「License: Redistribution and use in source and binary forms, with or without」）。
+    例外の句を除いたあと、どの部分も名前らしい（空白を含まない短いもの）ときだけ、名前の式とみなす。
+    """
+    tokens = [t.strip() for t in _SPLIT.split(_EXCEPTION_CLAUSE.sub("", value)) if t.strip()]
+    return bool(tokens) and all(_IDENTIFIER.match(t) for t in tokens)
 
 
 def _os_names(package: dict[str, Any]) -> list[str]:
     """OS の部品の、copyright のライセンス名を、表に出す短い名前の並びにする。
 
-    copyright の「License:」の値は、式や説明の文のことがある。式を名前に分け、名前らしいもの
-    （空白を含まない短いもの）だけを、出てきた順に重ねずに返す。
+    copyright の「License:」の値は、式や説明の文のことがある。本文の文（`_is_name_expression` が
+    偽のもの）は使わない。式を名前に分け、名前らしいもの（空白を含まない短いもの）だけを、
+    出てきた順に重ねずに返す。
     """
     names: list[str] = []
     for value in package["licenses"]:
+        if not _is_name_expression(value):
+            continue
         for token in _SPLIT.split(value):
             token = token.strip()
             if _IDENTIFIER.match(token) and token not in names and token.lower() not in {"with"}:
@@ -649,6 +694,32 @@ def _os_names(package: dict[str, Any]) -> list[str]:
 def _os_license(package: dict[str, Any]) -> str:
     """OS の部品の、copyright のライセンス名を、判定に使う 1 つの式にする（全部の値を使う）。"""
     return " AND ".join(package["licenses"])
+
+
+def _os_shown_license(package: dict[str, Any]) -> str:
+    """OS の部品の、表のライセンスの列に出す文字。
+
+    「License:」の名前を読み取れれば、その名前（多ければ先頭の数個と「ほか」）。読み取れなければ、
+    本文の言い回しから見つけた名前に「本文から: 」を付けたもの。どちらも無ければ「（記載なし）」。
+    """
+    names = _os_names(package)
+    if names:
+        return "、".join(names[:_MAX_OS_NAMES]) + (" ほか" if len(names) > _MAX_OS_NAMES else "")
+    found = package.get("text_licenses", [])
+    return "本文から: " + "、".join(found) if found else "（記載なし）"
+
+
+def _os_attention(package: dict[str, Any]) -> str:
+    """OS の部品の、注意の欄に書く言葉（コピーレフトの強さ）。
+
+    「License:」の名前を読み取れれば、その名前から作る。読み取れなければ、本文の言い回しから
+    見つけた名前から作る（GCC の例外があれば「例外つき」）。「非商用に限るか」の判定とは別に作る。
+    """
+    if _os_names(package):
+        return judge_license(_os_license(package)).attention
+    found = package.get("text_licenses", [])
+    families = [_family(name) for name in found if name != _TEXT_EXCEPTION]
+    return _attention(families, has_exception=_TEXT_EXCEPTION in found)
 
 
 def _os_judgement(package: dict[str, Any]) -> Judgement:
@@ -913,9 +984,15 @@ def render_components(
         "イメージの土台（ubuntu:24.04）と、apt で入れた部品の全件です。ライセンスは、"
         "各部品の copyright ファイル（イメージの `/usr/share/doc/<名前>/copyright`）の"
         "「License:」の名前です。名前は Debian 独自の書き方が多く、式や説明の文も混ざるため、"
-        "名前らしいものだけを出します。「非商用に限るか」は、名前に非商用に限る語が無く、"
+        "名前らしいものだけを出します。「License:」の後ろが本文の文の値は、名前に使いません。"
+        "「本文から: 」は、「License:」の名前を読み取れない部品について、copyright の本文に出る"
+        "決まった言い回し（GNU General Public License・GNU Lesser General Public License・"
+        "GCC Runtime Library Exception・Python Software Foundation License Version 2）から見つけた"
+        "名前です。本文に名前が出ることを示すだけで、部品全体のライセンスとは限りません"
+        "（ほかの部品の説明や、ライセンスの歴史の文に出ることもあります）。注意の欄は、これらの名前から"
+        "作ります。「非商用に限るか」は、名前に非商用に限る語が無く、"
         "かつ配布の区分が main（自由に再配布できる自由なソフトウェアだけを入れる区分）なら"
-        "「いいえ」にします。",
+        "「いいえ」にします。本文から見つけた名前は、この判定に使いません。",
         "",
         "### Ubuntu 24.04 の部品の一覧",
         "",
@@ -924,19 +1001,16 @@ def render_components(
         "|---|---|---|---|---|---|---|",
     ]
     for package in inventory["os"]:
-        names = _os_names(package)
-        shown = "、".join(names[:_MAX_OS_NAMES]) + (" ほか" if len(names) > _MAX_OS_NAMES else "")
-        judgement = _os_judgement(package)
         lines.append(
             _row(
                 [
                     package["name"],
                     package["version"],
-                    shown or "（記載なし）",
+                    _os_shown_license(package),
                     package.get("component") or "（不明）",
                     f"https://packages.ubuntu.com/noble/{package['name']}",
-                    judgement.commercial_limit,
-                    judgement.attention,
+                    _os_judgement(package).commercial_limit,
+                    _os_attention(package),
                 ]
             )
         )

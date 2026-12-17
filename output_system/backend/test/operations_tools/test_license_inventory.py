@@ -388,6 +388,79 @@ class TestJudgeOsPackage:
 
         assert "| pyx | 1 | GPL-2+、BSD-3-clause | main |" in text
 
+    def test_should_not_show_words_of_a_license_text_as_names(self):
+        """
+        【テスト対象】render_components（OS の表のライセンスの列）
+        【テスト内容】DEP-5 の形式でない copyright で、「License:」の後ろに本文の書き出しの文がある
+            部品（python3.12 の copyright の形）。名前の式と、例外の句つきの名前も混ざる
+        【期待結果】本文の文から拾った語（Redistribution・using・its）を出さない。
+            名前の式（例外の句の前の名前を含む）は、これまでどおり出す
+        """
+        package = {
+            "name": "pyx", "version": "1", "component": "main", "has_copyright_file": True,
+            "licenses": [
+                "Redistribution and use in source and binary forms, with or without",
+                "By obtaining, using, and/or copying this software and/or its",
+                "BSD-3-clause-Cambridge with BINARY LIBRARY-LIKE PACKAGES exception",
+                "GPL-2+ with distribution exception, Expat and GPL-2+",
+            ],
+            "noncommercial_lines": [],
+        }  # fmt: skip
+        inventory = {"python": [], "npm": [], "os": [package]}
+
+        text = tool.render_components(inventory, closure=None, collected_at="d", image="i")
+
+        assert "| pyx | 1 | BSD-3-clause-Cambridge、GPL-2+、Expat | main |" in text
+        for word in ("Redistribution", "using", "its"):
+            assert word not in text.split("| pyx |", 1)[1].split("\n", 1)[0], word
+
+    def test_should_show_names_found_in_the_text_when_no_name_is_readable(self):
+        """
+        【テスト対象】render_components（OS の表のライセンスと注意の列）と basis_summary
+        【テスト内容】「License:」の名前を読み取れず、本文の言い回しから名前を見つけた部品
+            （libc6・libstdc++6・python3.12 の copyright の形）と、どちらも無い部品
+        【期待結果】ライセンスの列に「本文から: 」と見つけた名前を出し、注意の列に
+            コピーレフトの強さを書く（GCC の例外は「例外つき」）。どちらも無い部品は
+            「（記載なし）」のまま。「非商用に限るか」の判定の根拠は変えない
+            （本文から見つけた名前では判定せず、配布の区分 main を根拠にする）
+        """
+
+        def package(name: str, licenses: list[str], found: list[str]) -> dict:
+            return {
+                "name": name, "version": "1", "component": "main", "has_copyright_file": True,
+                "licenses": licenses, "text_licenses": found, "noncommercial_lines": [],
+            }  # fmt: skip
+
+        inventory = {
+            "python": [],
+            "npm": [],
+            "os": [
+                package("libcx", [], ["LGPL", "GPL"]),
+                package("libgccx", [], ["GPL", "GCC-exception"]),
+                package(
+                    "pythonx", ["Redistribution and use in source and binary forms"], ["PSF-2.0"]
+                ),
+                package("plain", [], []),
+            ],
+        }
+
+        text = tool.render_components(inventory, closure=None, collected_at="d", image="i")
+
+        rows = {
+            line.split(" | ")[0][2:]: line for line in text.splitlines() if line.startswith("| ")
+        }
+        assert rows["libcx"].endswith(
+            "| 本文から: LGPL、GPL | main | https://packages.ubuntu.com/noble/libcx | いいえ"
+            " | 弱いコピーレフト（LGPL）、強いコピーレフト（GPL） |"
+        )
+        assert "| 本文から: GPL、GCC-exception |" in rows["libgccx"]
+        assert rows["libgccx"].endswith("| 強いコピーレフト（GPL）。例外つき |")
+        assert "| 本文から: PSF-2.0 |" in rows["pythonx"]
+        assert rows["pythonx"].endswith("| いいえ |  |")
+        assert "| （記載なし） |" in rows["plain"]
+        summary = tool.basis_summary(inventory)
+        assert (summary["os_by_name"], summary["os_by_main"]) == (0, 4)
+
 
 class TestCollectNpm:
     def test_should_return_only_production_packages(self, tmp_path: Path):
@@ -476,6 +549,51 @@ class TestCollectOs:
         # copyright ファイルが無い部品は、無いことを記録する（ライセンスは分からない）。
         assert packages["nodoc"]["has_copyright_file"] is False
         assert packages["nodoc"]["licenses"] == []
+        assert packages["nodoc"]["text_licenses"] == []
+
+    def test_should_find_license_names_written_in_the_text(self, tmp_path: Path):
+        """
+        【テスト対象】collect_os（text_licenses）
+        【テスト内容】「License:」の名前の欄が無い copyright（DEP-5 の形式でないもの）。
+            libc6 の形（LGPL の文と、行をまたぐ GPL の文）、gcc の形（GCC の例外）、
+            python3.12 の形（「License:」の後ろが本文の文で、PSF のライセンスの見出しがある）
+        【期待結果】本文の決まった言い回しから、短い名前を、本文に出た順に重ねずに返す。
+            「GNU Lesser General Public License」を GPL と数えない
+        """
+        names = {
+            "libcx": (
+                "Most of the library is free software; you can redistribute it under the terms\n"
+                "of the GNU Lesser General Public License.\n"
+                "The utilities are under the terms of the GNU\n General Public License.\n"
+                "Again, the GNU Lesser General Public License applies.\n"
+            ),
+            "libgccx": (
+                "GCC is free software under the GNU General Public License.\n"
+                "The runtime libraries are licensed under the GNU General Public License\n"
+                "(v3 or later) with version 3.1 of the GCC Runtime Library\nException.\n"
+            ),
+            "pythonx": (
+                "License: Redistribution and use in source and binary forms, with or without\n"
+                "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2\n"
+            ),
+        }
+        status = tmp_path / "status"
+        status.write_text(
+            "".join(
+                f"Package: {name}\nStatus: install ok installed\nSection: libs\nVersion: 1\n\n"
+                for name in names
+            ),
+            encoding="utf-8",
+        )
+        for name, text in names.items():
+            (tmp_path / "doc" / name).mkdir(parents=True)
+            (tmp_path / "doc" / name / "copyright").write_text(text, encoding="utf-8")
+
+        packages = {p["name"]: p for p in tool.collect_os(status, tmp_path / "doc")}
+
+        assert packages["libcx"]["text_licenses"] == ["LGPL", "GPL"]
+        assert packages["libgccx"]["text_licenses"] == ["GPL", "GCC-exception"]
+        assert packages["pythonx"]["text_licenses"] == ["PSF-2.0"]
 
 
 UV_LOCK = """
